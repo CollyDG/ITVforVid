@@ -316,8 +316,22 @@ class JevPolicyTest {
             screenBrightness = 40,
             isNearOrOccluded = false
         )
+        val recWindowStartDark = base.copy(
+            recommendedBedtimeDistanceMinutes = 0,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 2f,
+            screenBrightness = 40,
+            isNearOrOccluded = false
+        )
         val recInsideDark = base.copy(
             recommendedBedtimeDistanceMinutes = 30,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 2f,
+            screenBrightness = 40,
+            isNearOrOccluded = false
+        )
+        val recWindowNearEndDark = base.copy(
+            recommendedBedtimeDistanceMinutes = 55,
             recommendedBedtimeRangeMinutes = 60,
             ambientLux = 2f,
             screenBrightness = 40,
@@ -332,12 +346,16 @@ class JevPolicyTest {
         )
         val dOuter = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recOuterDark)
         val dInner = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recInnerDark)
+        val dStart = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recWindowStartDark)
         val dInside = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recInsideDark)
+        val dNearEnd = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recWindowNearEndDark)
         val dPastEnd = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recPastEndDark)
 
         assertTrue("2~1h before rec bedtime should lower threshold ($dOuter)", dOuter < -0.04)
         assertTrue("1~0h before rec bedtime ($dInner) should lower threshold more than 2~1h before ($dOuter)", dInner < dOuter)
-        assertTrue("Inside rec bedtime range ($dInside) should lower threshold more than pre-bedtime ($dInner)", dInside < dInner)
+        assertTrue("Start of rec window ($dStart) should lower threshold more than pre-bedtime ($dInner)", dStart < dInner)
+        assertTrue("Midpoint of rec window ($dInside) should lower threshold more than start ($dStart)", dInside < dStart)
+        assertTrue("Near end of rec window ($dNearEnd) should lower threshold more than midpoint ($dInside)", dNearEnd < dInside)
         assertTrue("Past rec bedtime end ($dPastEnd) should reach max protection (-0.30)", dPastEnd <= -0.295)
         assertTrue(JevCandidatePolicy.thresholdBreakdown(s, recPastEndDark).contains("권장취침경과암실"))
 
@@ -360,6 +378,20 @@ class JevPolicyTest {
         val indoorPastDelta = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recPastEndIndoor)
         assertTrue("Indoor 1h before rec bedtime should gently lower threshold ($indoorInnerDelta)", indoorInnerDelta < -0.03)
         assertTrue("Indoor past rec bedtime ($indoorPastDelta) should lower threshold more than before ($indoorInnerDelta)", indoorPastDelta < indoorInnerDelta)
+
+        // 8. 그림자 가드(isLikelyShadowInLitRoom = true) 또는 비암실(17 lx)은 Jev 암실 보정에서 완전히 제외되어야 함
+        val shadow17lx = base.copy(
+            recommendedBedtimeDistanceMinutes = -30,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 17f,
+            screenBrightness = 120,
+            isNearOrOccluded = false,
+            isLikelyShadowInLitRoom = true,
+            isEffectiveDarkRoom = false
+        )
+        val shadowDelta = JevCandidatePolicy.computeBedtimeEnvironmentDelta(shadow17lx)
+        assertEquals("17 lx shadow should get only indoor recommended-time penalty, not dark-room penalty", indoorInnerDelta, shadowDelta, 0.001)
+        assertFalse("17 lx shadow breakdown must not claim 암실", JevCandidatePolicy.thresholdBreakdown(s, shadow17lx).contains("암실"))
     }
     @Test fun resetSessionClearsAccumulatedTotalsAndStartsFreshSession() {
         var seq=0
@@ -732,7 +764,7 @@ class JevPolicyTest {
         assertTrue("RAPID_SWIPE_OVERHEAT" in JevCandidatePolicy.reasons(youtubeShorts, s))
     }
 
-    @Test fun unifiedDarkLuxThresholdIs20LxAcrossPolicies() {
+    @Test fun unifiedDarkLuxThresholdMatchesEffectiveDarkRoomAcrossPolicies() {
         val s = JevSettings(probabilityThreshold = 0.50, personalizedEnabled = true)
         val base = JevContext(
             sessionId = "s-lux",
@@ -749,15 +781,27 @@ class JevPolicyTest {
             isNearOrOccluded = false
         )
 
-        // 18 lx (<= 20 lx): 사전 개입 정책 & Jev 임계값 보정 모두 암실로 판정
-        assertTrue(com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isDarkRoom(18f, false))
-        val darkAdj = JevCandidatePolicy.computeThresholdAdjustment(s, base.copy(ambientLux = 18f))
-        assertTrue("18 lx should apply post-bedtime dark adjustment (< 0.0)", darkAdj.bedtimeDelta < 0.0)
+        // 7 lx (<= 8 lx 취침 실질 암실): 사전 개입 정책 & Jev 임계값 보정 모두 암실로 판정
+        assertTrue(
+            com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEffectiveDarkRoom(
+                ambientLux = 7f,
+                isOccluded = false,
+                isBedtimeWindow = true
+            )
+        )
+        val darkAdj = JevCandidatePolicy.computeThresholdAdjustment(s, base.copy(ambientLux = 7f))
+        assertTrue("7 lx should apply post-bedtime dark adjustment (< 0.0)", darkAdj.bedtimeDelta < 0.0)
 
-        // 22 lx (> 20 lx): 사전 개입 정책 & Jev 임계값 보정 모두 암실 아님으로 일치
-        assertFalse(com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isDarkRoom(22f, false))
-        val nonDarkAdj = JevCandidatePolicy.computeThresholdAdjustment(s, base.copy(ambientLux = 22f))
-        assertEquals("22 lx should not apply dark-room penalty", 0.0, nonDarkAdj.bedtimeDelta, 0.001)
+        // 17 lx (> 8 lx 그림자/저조도): 사전 개입 정책 & Jev 임계값 보정 모두 비암실로 일치
+        assertFalse(
+            com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEffectiveDarkRoom(
+                ambientLux = 17f,
+                isOccluded = false,
+                isBedtimeWindow = true
+            )
+        )
+        val shadowLuxAdj = JevCandidatePolicy.computeThresholdAdjustment(s, base.copy(ambientLux = 17f))
+        assertEquals("17 lx should not apply dark-room penalty", 0.0, shadowLuxAdj.bedtimeDelta, 0.001)
     }
 
     @Test fun restorePreservesPerTierTotalsAndRawTotalMs() {

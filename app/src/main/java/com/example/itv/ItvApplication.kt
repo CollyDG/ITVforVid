@@ -5,6 +5,10 @@ import android.app.Application
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
+import androidx.core.view.ViewCompat
 import com.example.itv.composition.AuthComposition
 import com.example.itv.infrastructure.cloud.CloudSyncRepository
 import com.example.itv.infrastructure.cloud.DailyCloudBackupWorker
@@ -14,9 +18,13 @@ import com.example.itv.infrastructure.observation.accessibility.WritingGuardServ
 import com.google.firebase.auth.FirebaseAuth
 import com.kakao.sdk.common.KakaoSdk
 import com.navercorp.nid.NidOAuth
+import java.util.Collections
+import java.util.WeakHashMap
 
 class ItvApplication : Application() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val foregroundActivities: MutableSet<Activity> =
+        Collections.newSetFromMap(WeakHashMap())
     private var startedActivities = 0
     private var resumedActivities = 0
     private var activeDiagnosticsActivities = 0
@@ -28,6 +36,53 @@ class ItvApplication : Application() {
             simpleName == "ReelsProbeActivity" ||
             simpleName == "YoutubeProbeActivity" ||
             simpleName == "PermissionSettingsActivity"
+    }
+
+    /**
+     * Prompts attached Compose roots (`AndroidComposeView`) to drop their cached
+     * `enabledServices` list once [WritingGuardService] enters dormant mode (`feedbackType = 0`).
+     *
+     * Uses only public Android/AndroidX APIs ([ViewCompat.getAccessibilityDelegate] +
+     * [AccessibilityManager.AccessibilityStateChangeListener]) — zero reflection and leaves real
+     * screen readers like TalkBack 100% intact because Compose immediately re-queries
+     * `AccessibilityManager.getEnabledAccessibilityServiceList(FEEDBACK_ALL_MASK)`.
+     */
+    private fun refreshComposeAccessibilityCache(activity: Activity) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val decorView = activity.window?.decorView ?: return
+        val am = activity.getSystemService(ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        val isEnabled = am?.isEnabled == true
+        refreshAccessibilityDelegatesInTree(decorView, isEnabled)
+    }
+
+    private fun refreshAccessibilityDelegatesInTree(view: View, isAccessibilityEnabled: Boolean) {
+        val delegate = ViewCompat.getAccessibilityDelegate(view)
+        if (delegate is AccessibilityManager.AccessibilityStateChangeListener) {
+            delegate.onAccessibilityStateChanged(isAccessibilityEnabled)
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                refreshAccessibilityDelegatesInTree(view.getChildAt(i), isAccessibilityEnabled)
+            }
+        }
+    }
+
+    private fun scheduleComposeAccessibilityCacheRefresh(activity: Activity) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        refreshComposeAccessibilityCache(activity)
+        val decorView = activity.window?.decorView ?: return
+        decorView.post {
+            if (WritingGuard.inAppForeground) {
+                refreshComposeAccessibilityCache(activity)
+            }
+        }
+    }
+
+    private fun refreshAllForegroundComposeAccessibilityCaches() {
+        val snapshot = foregroundActivities.toList()
+        for (activity in snapshot) {
+            scheduleComposeAccessibilityCacheRefresh(activity)
+        }
     }
 
     private fun enterOwnAppForegroundIfFullScreen(activity: Activity) {
@@ -45,7 +100,9 @@ class ItvApplication : Application() {
         JevObservationHub.foreground(packageName)
         if (!wasForeground) {
             WritingGuardService.onAppForegroundChanged(true)
+            com.example.itv.presentation.coaching.CoachingMonitorService.notifyAccessibilityContextChanged()
         }
+        scheduleComposeAccessibilityCacheRefresh(activity)
     }
 
     private fun exitOwnAppForeground() {
@@ -64,6 +121,13 @@ class ItvApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        WritingGuardService.onDormantModeAppliedListener = {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                refreshAllForegroundComposeAccessibilityCaches()
+            } else {
+                mainHandler.post { refreshAllForegroundComposeAccessibilityCaches() }
+            }
+        }
         registerOwnAppForegroundTracker()
         AuthComposition.initialize(this)
         CloudSyncRepository.refreshStatus(this)
@@ -92,10 +156,12 @@ class ItvApplication : Application() {
     private fun registerOwnAppForegroundTracker() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                foregroundActivities.add(activity)
                 // Enter dormant accessibility mode before setContent / first Compose attach.
                 enterOwnAppForegroundIfFullScreen(activity)
             }
             override fun onActivityStarted(activity: Activity) {
+                foregroundActivities.add(activity)
                 startedActivities++
                 if (isDiagnosticsActivity(activity)) {
                     activeDiagnosticsActivities++
@@ -105,6 +171,7 @@ class ItvApplication : Application() {
                 enterOwnAppForegroundIfFullScreen(activity)
             }
             override fun onActivityResumed(activity: Activity) {
+                foregroundActivities.add(activity)
                 resumedActivities++
                 enterOwnAppForegroundIfFullScreen(activity)
             }
@@ -119,6 +186,7 @@ class ItvApplication : Application() {
                 }
             }
             override fun onActivityStopped(activity: Activity) {
+                foregroundActivities.remove(activity)
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)
                 if (isDiagnosticsActivity(activity)) {
                     activeDiagnosticsActivities = (activeDiagnosticsActivities - 1).coerceAtLeast(0)
@@ -139,7 +207,9 @@ class ItvApplication : Application() {
                 }
             }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
+            override fun onActivityDestroyed(activity: Activity) {
+                foregroundActivities.remove(activity)
+            }
         })
     }
 }

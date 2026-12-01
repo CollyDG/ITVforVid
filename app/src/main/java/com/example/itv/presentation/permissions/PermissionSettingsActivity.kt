@@ -707,7 +707,7 @@ private fun AmbientLightBrightnessTestCard() {
             val m = snapshot.estimatedBedtimeMinute!!
             val phaseLabel = when (snapshot.bedtimePhase) {
                 com.example.itv.infrastructure.observation.BedtimePhase.ACTIVE_HOURS -> "일상 활동 시간대 (취침과 거리 멂)"
-                com.example.itv.infrastructure.observation.BedtimePhase.APPROACHING -> "취침 임박 시간대 (2시간 이내)"
+                com.example.itv.infrastructure.observation.BedtimePhase.APPROACHING -> "취침 임박 시간대 (1시간 이내)"
                 com.example.itv.infrastructure.observation.BedtimePhase.PAST_BEDTIME -> "취침 시각 경과 (심야 수면 시간대)"
                 else -> "확인 대기"
             }

@@ -221,16 +221,25 @@ internal object InterventionContextTestBuilder {
 
         val bedtimePhase = when {
             clampedOffset >= 0 -> BedtimePhase.PAST_BEDTIME
-            clampedOffset >= -120 -> BedtimePhase.APPROACHING
+            clampedOffset >= -com.example.itv.domain.coaching.ContextualPreInterventionPolicy.PRE_BEDTIME_PREP_WINDOW_MINUTES -> BedtimePhase.APPROACHING
             else -> BedtimePhase.ACTIVE_HOURS
         }
         val bedtimePassed = if (clampedOffset >= 0) clampedOffset else null
 
-        val isDarkAmbient = !isOccluded && clampedLux <= 25f
-        val isDarkScreen = clampedBrightness <= 100
+        val isBedtimeWindow = bedtimePhase == BedtimePhase.PAST_BEDTIME || bedtimePhase == BedtimePhase.APPROACHING
+        val isDarkAmbient = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEffectiveDarkRoom(
+            ambientLux = clampedLux,
+            isOccluded = isOccluded,
+            isLikelyShadow = false,
+            isBedtimeWindow = isBedtimeWindow,
+            isLyingDown = false,
+            isTestMode = false,
+            isEveningOrNight = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEveningOrNightHour(simulatedTime.hour)
+        )
+        val isDarkScreen = clampedBrightness <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.DARK_SCREEN_BRIGHTNESS_THRESHOLD
         val userEnvState = when {
             isOccluded -> UserEnvironmentState.SENSOR_OCCLUDED
-            bedtimePhase == BedtimePhase.PAST_BEDTIME || bedtimePhase == BedtimePhase.APPROACHING -> when {
+            isBedtimeWindow -> when {
                 isDarkAmbient && isDarkScreen -> UserEnvironmentState.PRE_SLEEP_REST
                 isDarkAmbient && !isDarkScreen -> UserEnvironmentState.BEDTIME_DELAY_WATCH
                 else -> UserEnvironmentState.NIGHT_ACTIVE
@@ -301,6 +310,8 @@ internal object InterventionContextTestBuilder {
             ambientLux = clampedLux,
             screenBrightness = clampedBrightness,
             isNearOrOccluded = isOccluded,
+            isLikelyShadowInLitRoom = false,
+            isEffectiveDarkRoom = isDarkAmbient,
             bedtimeDistanceMinutes = clampedOffset,
             userEnvironmentState = userEnvState.name,
             longformWatchMs = longformWatchMs,
@@ -328,7 +339,8 @@ internal object InterventionContextTestBuilder {
             bedtimeDistanceMinutes = clampedOffset,
             bedtimePhase = bedtimePhase,
             userEnvironmentState = userEnvState,
-            estimatedBedtimeSource = "테스트 설정"
+            estimatedBedtimeSource = "테스트 설정",
+            isEffectiveDarkRoom = isDarkAmbient
         )
 
         val offsetText = if (clampedOffset >= 0) "+${clampedOffset}분" else "${clampedOffset}분"
@@ -401,7 +413,7 @@ internal fun InterventionContextBubbleTestPage(
     var returns10m by rememberSaveable { mutableIntStateOf(0) }
 
     // 4. 말풍선 미리보기 · 오버레이 옵션 · 하단 설정 탭 (0=사용시간, 1=조도/취침, 2=과몰입/상세)
-    var previewIntensityOrdinal by rememberSaveable { mutableIntStateOf(userCoachingSettings.characterIntensity.ordinal) }
+    var previewIntensityOrdinal by rememberSaveable { mutableIntStateOf(CharacterIntensity.NORMAL.ordinal) }
     var previewToneOrdinal by rememberSaveable { mutableIntStateOf(userCoachingSettings.tone.ordinal) }
     var speechSeed by rememberSaveable { mutableIntStateOf(0) }
     var overlayDelaySec by rememberSaveable { mutableIntStateOf(0) }
@@ -972,8 +984,9 @@ internal fun InterventionContextBubbleTestPage(
 
             val luxStateTag = when {
                 isOccluded -> "센서 가림"
-                luxValue <= 5f -> "완전 암실"
-                luxValue <= 25f -> "어두움"
+                built.ambient.effectiveDarkRoom && luxValue <= 5f -> "완전 암실"
+                built.ambient.effectiveDarkRoom -> "실질 암실"
+                luxValue <= 20f -> "그늘·저조도(비암실)"
                 luxValue < 40f -> "실내등"
                 luxValue < 200f -> "밝은 실내"
                 else -> "주간 밝음"
@@ -988,7 +1001,7 @@ internal fun InterventionContextBubbleTestPage(
                         "${luxValue.roundToInt()} lux · $luxStateTag",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (luxValue <= 25f && !isOccluded) MaterialTheme.colorScheme.error else ItvGreen
+                        color = if (built.ambient.effectiveDarkRoom) MaterialTheme.colorScheme.error else ItvGreen
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         MiniStepButton("-10") { luxValue = (luxValue - 10f).coerceIn(0f, 500f); isOccluded = false }
@@ -1006,7 +1019,7 @@ internal fun InterventionContextBubbleTestPage(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    listOf(2f to "암실 2lx", 15f to "어둠 15lx", 35f to "실내 35lx", 150f to "밝음 150lx").forEach { (v, lbl) ->
+                    listOf(2f to "암실 2lx", 6f to "어둠 6lx", 35f to "실내 35lx", 150f to "밝음 150lx").forEach { (v, lbl) ->
                         FilterChip(
                             selected = abs(luxValue - v) < 1f && !isOccluded,
                             onClick = { luxValue = v; isOccluded = false },

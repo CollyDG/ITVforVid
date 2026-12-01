@@ -106,7 +106,7 @@ private fun decode(j: JSONObject) = JevSettings(
     bedtimeWindowMinutes=j.optInt("bedtimeWindowMinutes",480),probabilityThreshold=j.optDouble("probabilityThreshold",0.75),
     reevaluateSeconds=j.optInt("reevaluateSeconds",300),additionalViewingSeconds=j.optInt("additionalViewingSeconds",300),
     resultTtlSeconds=j.optInt("resultTtlSeconds",30),laterSeconds=j.optInt("laterSeconds",300),
-    dailyLimit=j.optInt("dailyLimit",20),personalizedEnabled=j.optBoolean("personalizedEnabled",true),revision=j.optLong("revision",1)
+    dailyLimit=j.optInt("dailyLimit",999999),personalizedEnabled=j.optBoolean("personalizedEnabled",true),revision=j.optLong("revision",1)
 ).validated()
 
 class JevStore private constructor(context: Context) {

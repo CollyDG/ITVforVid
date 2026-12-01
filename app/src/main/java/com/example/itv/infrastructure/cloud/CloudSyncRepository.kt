@@ -617,6 +617,7 @@ object CloudSyncRepository {
                 }
                 refsToDelete.add(userDoc.collection("profile").document("state"))
                 refsToDelete.add(userDoc)
+                refsToDelete.add(db.collection("friend_presence").document(uid))
 
                 refsToDelete.chunked(MAX_BATCH_DELETE_OPS).forEach { chunk ->
                     val batch = db.batch()

@@ -38,9 +38,11 @@ import androidx.lifecycle.lifecycleScope
 import com.example.itv.composition.AuthComposition
 import com.example.itv.composition.CoachingAccess
 import com.example.itv.data.local.ItvDatabase
+import com.example.itv.infrastructure.coaching.CoachingNotificationOfferBus
 import com.example.itv.infrastructure.coaching.MailboxNavigationBus
 import com.example.itv.infrastructure.consent.FileConsentStore
 import com.example.itv.infrastructure.observation.accessibility.WritingGuard
+import com.example.itv.infrastructure.social.FriendInviteBus
 import com.example.itv.presentation.auth.LoginScreen
 import com.example.itv.presentation.coaching.CoachingAutoStart
 import com.example.itv.presentation.components.ItvGreen
@@ -56,6 +58,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_FORCE_ONBOARDING = "com.team.itv.EXTRA_FORCE_ONBOARDING"
         const val EXTRA_OPEN_MAILBOX = "com.team.itv.EXTRA_OPEN_MAILBOX"
+        const val EXTRA_OPEN_COACHING_CHOICE = "com.team.itv.EXTRA_OPEN_COACHING_CHOICE"
     }
 
     private var forceOnboardingState by mutableStateOf(false)
@@ -65,21 +68,37 @@ class MainActivity : ComponentActivity() {
         com.example.itv.presentation.coaching.CoachingAutoStart.sync(this)
     }
 
+    private fun handleInviteIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme.equals("itv", ignoreCase = true) && data.host.equals("invite", ignoreCase = true)) {
+            val code = data.getQueryParameter("code") ?: data.toString()
+            FriendInviteBus.dispatchRawInvite(code)
+            intent.data = null
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleInviteIntent(intent)
         if (intent.getBooleanExtra(EXTRA_FORCE_ONBOARDING, false)) {
             forceOnboardingState = true
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_MAILBOX, false)) {
             intent.removeExtra(EXTRA_OPEN_MAILBOX)
             MailboxNavigationBus.requestOpenMailbox()
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_COACHING_CHOICE, false)) {
+            intent.removeExtra(EXTRA_OPEN_COACHING_CHOICE)
+            CoachingNotificationOfferBus.requestOpenChoiceSheet()
+            com.example.itv.presentation.coaching.CoachingMonitorService.notifyNotificationChoiceSheetOpened(this)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleInviteIntent(intent)
 
         if (intent.getBooleanExtra(EXTRA_FORCE_ONBOARDING, false)) {
             forceOnboardingState = true
@@ -87,6 +106,11 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_OPEN_MAILBOX, false)) {
             intent.removeExtra(EXTRA_OPEN_MAILBOX)
             MailboxNavigationBus.requestOpenMailbox()
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_COACHING_CHOICE, false)) {
+            intent.removeExtra(EXTRA_OPEN_COACHING_CHOICE)
+            CoachingNotificationOfferBus.requestOpenChoiceSheet()
+            com.example.itv.presentation.coaching.CoachingMonitorService.notifyNotificationChoiceSheetOpened(this)
         }
 
         val viewModel = ViewModelProvider(this,
@@ -166,7 +190,12 @@ class MainActivity : ComponentActivity() {
                     )
                 } else if (!showLoginScreen) {
                     Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
-                        GoalSettingsScreen(viewModel, Modifier.padding(padding))
+                        GoalSettingsScreen(
+                            viewModel,
+                            Modifier
+                                .padding(padding)
+                                .consumeWindowInsets(padding)
+                        )
                     }
                 }
             }

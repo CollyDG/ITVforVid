@@ -25,6 +25,32 @@ rules_version = '2';
 //    - repliedAt: int epoch ms|null (null on create; admin sets on answer)
 //    - updatedAt: int epoch ms (>= createdAt, monotonic on update)
 //    - isReplyRead: bool (true on create; false when admin answers; owner may set true)
+// 4. `survey_responses/{responseId}`:
+//    User experience survey responses (owner/admin access only).
+// 5. `public_profiles/{userId}`:
+//    Minimal non-PII profile for Friend Streak social features (nickname,
+//    characterId, level, personal streaks, latest positive stamp date/tier,
+//    immutable 6-char friendCode). Social users may `get` by UID (no `list`).
+// 6. `friend_codes/{code}`:
+//    Lookup table mapping 6-char friend codes (`^[A-HJ-NP-Z2-9]{6}$`) to owner
+//    UIDs. Social users may `get` a specific code (no `list`). Immutable once
+//    claimed; owner may delete.
+// 7. `friend_requests/{requestId}` (`${fromUid}__${toUid}`):
+//    1:1 friend requests visible only to sender (`fromUid`) and recipient (`toUid`).
+// 8. `friendships/{pairId}` (`${uidA}__${uidB}`, `uidA < uidB`):
+//    Mutual Friend Streak state and 1x/day cheer messages. Created only atomically
+//    when accepting an incoming `PENDING` friend request; strictly isolated to its
+//    two members with per-member field ownership and anti-tampering streak checks.
+// 9. `friend_presence/{userId}`:
+//    Opt-in live high-level usage category presence (category enum, startedAtMs,
+//    expiresAtMs, updatedAt). NEVER stores raw app names, accessibility text, or
+//    sensitive categories. Strictly readable (`get` only, no `list`) ONLY by the
+//    owner or confirmed mutual friends via `friendships/{canonicalPairId}`.
+// 10. `friend_knocks/{knockId}` (`${fromUid}__${toUid}`):
+//    Lightweight 1:1 friend '똑똑' pre-intervention trigger (one doc per directed
+//    friend pair). Strictly restricted to confirmed mutual friends via
+//    `friendships/{canonicalPairId}` with a 30-minute server-enforced sender
+//    cooldown, bounded 15-minute TTL, and recipient-only consumption transition.
 // =============================================================================
 
 service cloud.firestore {
@@ -490,6 +516,583 @@ service cloud.firestore {
 
       allow delete: if isSupportAdmin()
         || (isAuthenticated() && resource.data.uid == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // User Experience Surveys (SRS FR-15 / FD-015)
+    // -------------------------------------------------------------------------
+    function isValidSurveyResponseId(responseId) {
+      return responseId is string && responseId.matches('^[a-zA-Z0-9_-]{8,80}$');
+    }
+
+    function isValidSurveyResponse(data) {
+      return data.keys().hasOnly([
+          'uid',
+          'authorProvider',
+          'surveyId',
+          'status',
+          'overallSatisfaction',
+          'coachingHelpfulness',
+          'fatigueReduction',
+          'preferredFeature',
+          'freeComment',
+          'submittedAt',
+          'appVersion'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'authorProvider',
+          'surveyId',
+          'status',
+          'overallSatisfaction',
+          'coachingHelpfulness',
+          'fatigueReduction',
+          'preferredFeature',
+          'freeComment',
+          'submittedAt',
+          'appVersion'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.authorProvider is string && data.authorProvider in ['GOOGLE', 'KAKAO', 'NAVER', 'GUEST']
+        && data.surveyId is string && data.surveyId.size() >= 3 && data.surveyId.size() <= 40
+        && data.status is string && data.status in ['SUBMITTED', 'SKIPPED']
+        && (
+          (data.status == 'SKIPPED'
+            && data.overallSatisfaction == null
+            && data.coachingHelpfulness == null
+            && data.fatigueReduction == null)
+          ||
+          (data.status == 'SUBMITTED'
+            && data.overallSatisfaction is int && data.overallSatisfaction >= 1 && data.overallSatisfaction <= 5
+            && data.coachingHelpfulness is int && data.coachingHelpfulness >= 1 && data.coachingHelpfulness <= 5
+            && data.fatigueReduction is int && data.fatigueReduction >= 1 && data.fatigueReduction <= 5)
+        )
+        && isValidOptionalString(data.preferredFeature, 40)
+        && data.freeComment is string && data.freeComment.size() <= 500
+        && isValidEpochMs(data.submittedAt)
+        && data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32;
+    }
+
+    match /survey_responses/{responseId} {
+      allow read: if isSupportAdmin()
+        || (isAuthenticated() && resource.data.uid == request.auth.uid);
+
+      allow create: if isAuthenticated()
+        && isValidSurveyResponseId(responseId)
+        && request.resource.data.uid == request.auth.uid
+        && isValidSurveyResponse(request.resource.data);
+
+      allow update: if isAuthenticated()
+        && isValidSurveyResponseId(responseId)
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.surveyId == resource.data.surveyId
+        && isValidSurveyResponse(request.resource.data);
+
+      allow delete: if isSupportAdmin()
+        || (isAuthenticated() && resource.data.uid == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // Friend Streak (함께 스트릭) Validators & Rules
+    // -------------------------------------------------------------------------
+    function isValidFriendCode(code) {
+      return code is string && code.matches('^[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isValidOptionalDateStr(val) {
+      return val == null || isValidDateStr(val);
+    }
+
+    function isValidOptionalEpochMs(val) {
+      return val == null || isValidEpochMs(val);
+    }
+
+    function canonicalPairId(u1, u2) {
+      return u1 < u2 ? (u1 + '__' + u2) : (u2 + '__' + u1);
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasOnly([
+          'uid',
+          'friendCode',
+          'displayName',
+          'characterId',
+          'level',
+          'currentStreak',
+          'bestStreak',
+          'lastPositiveDate',
+          'lastStampTier',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'friendCode',
+          'displayName',
+          'characterId',
+          'level',
+          'currentStreak',
+          'bestStreak',
+          'lastPositiveDate',
+          'lastStampTier',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && isValidFriendCode(data.friendCode)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30
+        && data.characterId is string && data.characterId.size() >= 1 && data.characterId.size() <= 30
+        && data.level is int && data.level >= 1 && data.level <= 999
+        && data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 3650
+        && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 3650
+        && isValidOptionalDateStr(data.lastPositiveDate)
+        && (data.lastStampTier == null || (data.lastStampTier is string && data.lastStampTier in ['GOLD', 'SILVER', 'BRONZE', 'WARNING', 'CRITICAL']))
+        && isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidFriendCodeDoc(data) {
+      return data.keys().hasOnly(['uid', 'createdAt'])
+        && data.keys().hasAll(['uid', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && isValidEpochMs(data.createdAt);
+    }
+
+    function isValidFriendRequest(data) {
+      return data.keys().hasOnly([
+          'fromUid',
+          'toUid',
+          'fromName',
+          'fromCharacterId',
+          'fromStreak',
+          'toName',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'fromUid',
+          'toUid',
+          'fromName',
+          'fromCharacterId',
+          'fromStreak',
+          'toName',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128
+        && data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128
+        && data.fromUid != data.toUid
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 30
+        && data.fromCharacterId is string && data.fromCharacterId.size() >= 1 && data.fromCharacterId.size() <= 30
+        && data.fromStreak is int && data.fromStreak >= 0 && data.fromStreak <= 3650
+        && data.toName is string && data.toName.size() <= 30
+        && data.status is string && data.status in ['PENDING', 'ACCEPTED', 'DECLINED']
+        && isValidEpochMs(data.createdAt)
+        && isValidEpochMs(data.updatedAt)
+        && data.updatedAt >= data.createdAt;
+    }
+
+    function isValidFriendship(data) {
+      return data.keys().hasOnly([
+          'uidA',
+          'uidB',
+          'members',
+          'friendStreak',
+          'bestFriendStreak',
+          'lastJointDate',
+          'aLastPositiveDate',
+          'bLastPositiveDate',
+          'aLastNudgeDate',
+          'bLastNudgeDate',
+          'aLastNudgeMsg',
+          'bLastNudgeMsg',
+          'aLastNudgeAt',
+          'bLastNudgeAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'uidA',
+          'uidB',
+          'members',
+          'friendStreak',
+          'bestFriendStreak',
+          'lastJointDate',
+          'aLastPositiveDate',
+          'bLastPositiveDate',
+          'aLastNudgeDate',
+          'bLastNudgeDate',
+          'aLastNudgeMsg',
+          'bLastNudgeMsg',
+          'aLastNudgeAt',
+          'bLastNudgeAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uidA is string && data.uidA.size() >= 1 && data.uidA.size() <= 128
+        && data.uidB is string && data.uidB.size() >= 1 && data.uidB.size() <= 128
+        && data.uidA < data.uidB
+        && data.members is list && data.members.size() == 2
+        && data.members[0] == data.uidA && data.members[1] == data.uidB
+        && data.friendStreak is int && data.friendStreak >= 0 && data.friendStreak <= 3650
+        && data.bestFriendStreak is int && data.bestFriendStreak >= data.friendStreak && data.bestFriendStreak <= 3650
+        && isValidOptionalDateStr(data.lastJointDate)
+        && isValidOptionalDateStr(data.aLastPositiveDate)
+        && isValidOptionalDateStr(data.bLastPositiveDate)
+        && isValidOptionalDateStr(data.aLastNudgeDate)
+        && isValidOptionalDateStr(data.bLastNudgeDate)
+        && isValidOptionalString(data.aLastNudgeMsg, 80)
+        && isValidOptionalString(data.bLastNudgeMsg, 80)
+        && isValidOptionalEpochMs(data.aLastNudgeAt)
+        && isValidOptionalEpochMs(data.bLastNudgeAt)
+        && isValidEpochMs(data.createdAt)
+        && isValidEpochMs(data.updatedAt)
+        && data.updatedAt >= data.createdAt;
+    }
+
+    function hasAcceptedIncomingRequest(uidA, uidB) {
+      let otherUid = request.auth.uid == uidA ? uidB : uidA;
+      let reqPath = /databases/$(database)/documents/friend_requests/$(otherUid + '__' + request.auth.uid);
+      return exists(reqPath)
+        && get(reqPath).data.status == 'PENDING'
+        && getAfter(reqPath).data.status == 'ACCEPTED';
+    }
+
+    function isValidFriendshipStreakTransition(prev, next) {
+      return (
+          next.friendStreak == prev.friendStreak
+          && next.lastJointDate == prev.lastJointDate
+        )
+        || (
+          next.friendStreak <= prev.friendStreak + 1
+          && next.lastJointDate != null
+          && (prev.lastJointDate == null || next.lastJointDate > prev.lastJointDate)
+          && next.aLastPositiveDate != null
+          && next.bLastPositiveDate != null
+          && next.lastJointDate <= next.aLastPositiveDate
+          && next.lastJointDate <= next.bLastPositiveDate
+        );
+    }
+
+    match /public_profiles/{userId} {
+      // Single-doc lookup only (no list) so social users cannot scrape all profiles.
+      allow get: if isSocialUser();
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && isValidPublicProfile(request.resource.data)
+        && exists(/databases/$(database)/documents/friend_codes/$(request.resource.data.friendCode))
+        && get(/databases/$(database)/documents/friend_codes/$(request.resource.data.friendCode)).data.uid == userId;
+
+      allow update: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.friendCode == resource.data.friendCode
+        && request.resource.data.updatedAt >= resource.data.updatedAt
+        && isValidPublicProfile(request.resource.data);
+
+      allow delete: if isOwner(userId);
+    }
+
+    match /friend_codes/{code} {
+      allow get: if isSocialUser() && isValidFriendCode(code);
+      allow list: if false;
+
+      allow create: if isSocialUser()
+        && isValidFriendCode(code)
+        && request.resource.data.uid == request.auth.uid
+        && isValidFriendCodeDoc(request.resource.data);
+
+      allow update: if false;
+
+      allow delete: if isSocialUser()
+        && resource.data.uid == request.auth.uid;
+    }
+
+    match /friend_requests/{requestId} {
+      allow get: if isSocialUser() && (
+        (resource == null && request.auth.uid in requestId.split('__'))
+        || (resource != null && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid))
+      );
+      allow list: if isSocialUser()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+
+      allow create: if isSocialUser()
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid != request.auth.uid
+        && requestId == (request.resource.data.fromUid + '__' + request.resource.data.toUid)
+        && request.resource.data.status == 'PENDING'
+        && exists(/databases/$(database)/documents/public_profiles/$(request.resource.data.toUid))
+        && isValidFriendRequest(request.resource.data);
+
+      allow update: if isSocialUser()
+        && request.resource.data.fromUid == resource.data.fromUid
+        && request.resource.data.toUid == resource.data.toUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt >= resource.data.updatedAt
+        && isValidFriendRequest(request.resource.data)
+        && (
+          // Recipient accepts or declines a pending request
+          (
+            resource.data.toUid == request.auth.uid
+            && resource.data.status == 'PENDING'
+            && request.resource.data.status in ['ACCEPTED', 'DECLINED']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'toName', 'updatedAt'])
+          )
+          ||
+          // Sender re-requests after a prior decline or unfriend (only when not currently friends)
+          (
+            resource.data.fromUid == request.auth.uid
+            && resource.data.status in ['DECLINED', 'ACCEPTED']
+            && request.resource.data.status == 'PENDING'
+            && !exists(/databases/$(database)/documents/friendships/$(canonicalPairId(resource.data.fromUid, resource.data.toUid)))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status',
+              'fromName',
+              'fromCharacterId',
+              'fromStreak',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSocialUser()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+    }
+
+    match /friendships/{pairId} {
+      allow get: if isSocialUser() && (
+        (resource == null && request.auth.uid in pairId.split('__'))
+        || (resource != null && request.auth.uid in resource.data.members)
+      );
+      allow list: if isSocialUser()
+        && request.auth.uid in resource.data.members;
+
+      allow create: if isSocialUser()
+        && isValidFriendship(request.resource.data)
+        && pairId == (request.resource.data.uidA + '__' + request.resource.data.uidB)
+        && request.auth.uid in request.resource.data.members
+        && request.resource.data.friendStreak == 0
+        && request.resource.data.bestFriendStreak == 0
+        && request.resource.data.lastJointDate == null
+        && request.resource.data.aLastPositiveDate == null
+        && request.resource.data.bLastPositiveDate == null
+        && request.resource.data.aLastNudgeDate == null
+        && request.resource.data.bLastNudgeDate == null
+        && request.resource.data.aLastNudgeMsg == null
+        && request.resource.data.bLastNudgeMsg == null
+        && request.resource.data.aLastNudgeAt == null
+        && request.resource.data.bLastNudgeAt == null
+        && hasAcceptedIncomingRequest(request.resource.data.uidA, request.resource.data.uidB);
+
+      allow update: if isSocialUser()
+        && request.auth.uid in resource.data.members
+        && isValidFriendship(request.resource.data)
+        && request.resource.data.uidA == resource.data.uidA
+        && request.resource.data.uidB == resource.data.uidB
+        && request.resource.data.members == resource.data.members
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt >= resource.data.updatedAt
+        && request.resource.data.bestFriendStreak >= resource.data.bestFriendStreak
+        && isValidFriendshipStreakTransition(resource.data, request.resource.data)
+        && (
+          (
+            request.auth.uid == resource.data.uidA
+            && (
+              resource.data.aLastPositiveDate == null
+              || (request.resource.data.aLastPositiveDate != null && request.resource.data.aLastPositiveDate >= resource.data.aLastPositiveDate)
+            )
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'friendStreak',
+              'bestFriendStreak',
+              'lastJointDate',
+              'aLastPositiveDate',
+              'aLastNudgeDate',
+              'aLastNudgeMsg',
+              'aLastNudgeAt',
+              'updatedAt'
+            ])
+          )
+          ||
+          (
+            request.auth.uid == resource.data.uidB
+            && (
+              resource.data.bLastPositiveDate == null
+              || (request.resource.data.bLastPositiveDate != null && request.resource.data.bLastPositiveDate >= resource.data.bLastPositiveDate)
+            )
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'friendStreak',
+              'bestFriendStreak',
+              'lastJointDate',
+              'bLastPositiveDate',
+              'bLastNudgeDate',
+              'bLastNudgeMsg',
+              'bLastNudgeAt',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSocialUser()
+        && request.auth.uid in resource.data.members;
+    }
+
+    function isValidActivityCategory(val) {
+      return val is string && val in [
+        'SHORTFORM',
+        'VIDEO',
+        'SOCIAL_FEED',
+        'GAME',
+        'MUSIC_AUDIO',
+        'WEB_READING',
+        'WORK_CHAT',
+        'BEDTIME_PREP',
+        'RESTING'
+      ];
+    }
+
+    function isValidFriendPresence(data) {
+      return data.keys().hasOnly([
+          'uid',
+          'category',
+          'startedAtMs',
+          'expiresAtMs',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'category',
+          'startedAtMs',
+          'expiresAtMs',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && isValidActivityCategory(data.category)
+        && isValidEpochMs(data.startedAtMs)
+        && isValidEpochMs(data.expiresAtMs)
+        && isValidEpochMs(data.updatedAt)
+        && data.expiresAtMs >= data.startedAtMs
+        && data.expiresAtMs <= data.updatedAt + 3600000
+        && data.startedAtMs <= data.updatedAt + 60000;
+    }
+
+    match /friend_presence/{userId} {
+      // Strictly visible ONLY to the owner or confirmed mutual friends (no listing).
+      allow get: if isOwner(userId)
+        || (
+          isSocialUser()
+          && exists(/databases/$(database)/documents/friendships/$(canonicalPairId(request.auth.uid, userId)))
+        );
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && isValidFriendPresence(request.resource.data);
+
+      allow update: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.updatedAt >= resource.data.updatedAt
+        && isValidFriendPresence(request.resource.data);
+
+      allow delete: if isOwner(userId);
+    }
+
+    function isValidFriendKnock(data) {
+      return data.keys().hasOnly([
+          'fromUid',
+          'toUid',
+          'fromName',
+          'message',
+          'createdAt',
+          'expiresAtMs',
+          'consumed',
+          'consumedAt'
+        ])
+        && data.keys().hasAll([
+          'fromUid',
+          'toUid',
+          'fromName',
+          'message',
+          'createdAt',
+          'expiresAtMs',
+          'consumed',
+          'consumedAt'
+        ])
+        && data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128
+        && data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128
+        && data.fromUid != data.toUid
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 30
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 100
+        && isValidEpochMs(data.createdAt)
+        && isValidEpochMs(data.expiresAtMs)
+        && data.expiresAtMs >= data.createdAt
+        && data.expiresAtMs <= data.createdAt + 900000
+        && data.consumed is bool
+        && (
+          (data.consumed == false && data.consumedAt == null)
+          ||
+          (data.consumed == true && isValidEpochMs(data.consumedAt) && data.consumedAt >= data.createdAt)
+        );
+    }
+
+    match /friend_knocks/{knockId} {
+      // Strictly visible ONLY to the sender or the recipient (no cross-user leaks).
+      allow get: if isSocialUser() && (
+        (resource == null && request.auth.uid in knockId.split('__'))
+        || (resource != null && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid))
+      );
+      allow list: if isSocialUser()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+
+      // Only a confirmed mutual friend may send an initial '똑똑' knock (clock skew bounded ±2m).
+      allow create: if isSocialUser()
+        && request.resource.data.fromUid == request.auth.uid
+        && knockId == (request.resource.data.fromUid + '__' + request.resource.data.toUid)
+        && exists(/databases/$(database)/documents/friendships/$(canonicalPairId(request.resource.data.fromUid, request.resource.data.toUid)))
+        && request.resource.data.consumed == false
+        && request.resource.data.consumedAt == null
+        && request.resource.data.createdAt >= request.time.toMillis() - 120000
+        && request.resource.data.createdAt <= request.time.toMillis() + 120000
+        && isValidFriendKnock(request.resource.data);
+
+      allow update: if isSocialUser()
+        && isValidFriendKnock(request.resource.data)
+        && request.resource.data.fromUid == resource.data.fromUid
+        && request.resource.data.toUid == resource.data.toUid
+        && (
+          // Sender sends a new '똑똑' after the 30-minute anti-spam cooldown (mutual friends only).
+          (
+            resource.data.fromUid == request.auth.uid
+            && exists(/databases/$(database)/documents/friendships/$(canonicalPairId(resource.data.fromUid, resource.data.toUid)))
+            && request.resource.data.consumed == false
+            && request.resource.data.consumedAt == null
+            && request.resource.data.createdAt >= request.time.toMillis() - 120000
+            && request.resource.data.createdAt <= request.time.toMillis() + 120000
+            && request.resource.data.createdAt >= resource.data.createdAt + 1800000
+          )
+          ||
+          // Recipient marks an incoming '똑똑' as consumed (no other fields may change).
+          (
+            resource.data.toUid == request.auth.uid
+            && resource.data.consumed == false
+            && request.resource.data.consumed == true
+            && request.resource.data.consumedAt != null
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['consumed', 'consumedAt'])
+          )
+        );
+
+      // Recipient may delete, or sender may delete only after unfriend (prevents delete+create cooldown bypass).
+      allow delete: if isSocialUser() && (
+        resource.data.toUid == request.auth.uid
+        || (
+          resource.data.fromUid == request.auth.uid
+          && !exists(/databases/$(database)/documents/friendships/$(canonicalPairId(resource.data.fromUid, resource.data.toUid)))
+        )
+      );
     }
   }
 }

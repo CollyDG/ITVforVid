@@ -46,9 +46,11 @@ import com.example.itv.infrastructure.storage.shortform.ShortformDailyStore
 import com.example.itv.infrastructure.storage.shortform.ReelsUsageStore
 import com.example.itv.infrastructure.coaching.InterventionJournal
 import com.example.itv.infrastructure.coaching.MissionStats
+import com.example.itv.domain.auth.UserProfile
 import com.example.itv.domain.coaching.MailboxNotice
 import com.example.itv.domain.coaching.WeeklyCoachLetter
 import com.example.itv.domain.records.DailyHealthTier
+import com.example.itv.domain.social.FriendSocialState
 import com.example.itv.infrastructure.coaching.WeeklyMailboxNotificationCoordinator
 import com.example.itv.infrastructure.coaching.WeeklyMailboxStore
 import com.example.itv.presentation.character.CompanionPreviewActivity
@@ -56,6 +58,9 @@ import com.example.itv.presentation.coaching.CoachingMonitorService
 import com.example.itv.presentation.components.*
 import com.example.itv.presentation.mailbox.WeeklyMailboxDialog
 import com.example.itv.presentation.mailbox.WoodenMailboxArt
+import com.example.itv.presentation.social.FriendTogetherDialog
+import com.example.itv.presentation.social.FriendTogetherPreviewFixtures
+import com.example.itv.presentation.social.FriendsHeaderIcon
 import com.example.itv.presentation.usage.ChestOpeningPreviewStrip
 import com.example.itv.presentation.usage.ChestOpeningRequest
 import com.example.itv.presentation.usage.DailyStampPrefs
@@ -104,10 +109,17 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
     var previewChestRequest by remember { mutableStateOf<ChestOpeningRequest?>(null) }
     var previewMailboxLetters by remember { mutableStateOf<List<WeeklyCoachLetter>?>(null) }
     var previewMailboxNotices by remember { mutableStateOf<List<MailboxNotice>>(emptyList()) }
+    var previewFriendsSession by remember { mutableStateOf<PreviewFriendsSession?>(null) }
     val selectedStampCharacter = remember { DailyStampPrefs.getSelectedCharacter(context) }
 
-    BackHandler(enabled = previewStampRitual != null || previewChestRequest != null || previewMailboxLetters != null) {
+    BackHandler(
+        enabled = previewStampRitual != null ||
+            previewChestRequest != null ||
+            previewMailboxLetters != null ||
+            previewFriendsSession != null
+    ) {
         when {
+            previewFriendsSession != null -> previewFriendsSession = null
             previewMailboxLetters != null -> previewMailboxLetters = null
             previewStampRitual != null -> previewStampRitual = null
             previewChestRequest != null -> previewChestRequest = null
@@ -120,7 +132,7 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
             Text("Jev 공동 테스트",Modifier.padding(horizontal=20.dp),style=MaterialTheme.typography.headlineSmall,
                 fontWeight=FontWeight.Bold,color=ItvGreen)
             PrimaryScrollableTabRow(selectedTabIndex=page,edgePadding=12.dp) {
-                listOf("연결","판단 설정","개입 기록","실시간 측정 테스트","카테고리 확률 테스트","개입 맥락·말풍선 테스트","도장·상자·편지 미리보기").forEachIndexed { i,title ->
+                listOf("연결","판단 설정","개입 기록","실시간 측정 테스트","확률 조정 표","카테고리 확률 테스트","개입 맥락·말풍선 테스트","도장·상자·편지·친구 미리보기").forEachIndexed { i,title ->
                     Tab(selected=page==i,onClick={page=i},text={Text(title)})
                 }
             }
@@ -136,15 +148,17 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                         1 -> SettingsPage(vm,s,busy)
                         2 -> InterventionHistoryPage()
                         3 -> ObservationTestPage(vm,busy)
-                        4 -> CategoryProbabilityTestPage(vm,s,busy)
-                        5 -> InterventionContextBubbleTestPage(vm,s,busy)
+                        4 -> ProbabilityAdjustmentTablePage()
+                        5 -> CategoryProbabilityTestPage(vm,s,busy)
+                        6 -> InterventionContextBubbleTestPage(vm,s,busy)
                         else -> CalendarRewardPreviewTestPage(
                             onLaunchStampPreview = { previewStampRitual = it },
                             onLaunchChestPreview = { previewChestRequest = it },
                             onLaunchWeeklyMailboxPreview = { letters, notices ->
                                 previewMailboxNotices = notices
                                 previewMailboxLetters = letters
-                            }
+                            },
+                            onLaunchFriendsPreview = { previewFriendsSession = it }
                         )
                     }
                 }
@@ -183,8 +197,47 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                 onDismiss = { previewMailboxLetters = null }
             )
         }
+
+        previewFriendsSession?.let { session ->
+            val previewActions = remember {
+                FriendTogetherPreviewFixtures.buildInteractivePreviewActions(
+                    getState = { previewFriendsSession?.socialState ?: FriendSocialState() },
+                    setState = { updated ->
+                        previewFriendsSession = previewFriendsSession?.copy(socialState = updated)
+                    }
+                )
+            }
+            FriendTogetherDialog(
+                socialState = session.socialState,
+                currentUser = session.currentUser,
+                initialTab = session.initialTab,
+                onOpenAccountSettings = {
+                    android.widget.Toast.makeText(
+                        context,
+                        "실제 화면에서는 '설정 → 계정'으로 이동해 소셜 로그인을 진행해요.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onRefresh = {
+                    android.widget.Toast.makeText(
+                        context,
+                        "미리보기 모드에서는 예시 데이터를 그대로 유지해요.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onDismiss = { previewFriendsSession = null },
+                actions = previewActions,
+                autoRefreshOnOpen = false
+            )
+        }
     }
 }
+
+private data class PreviewFriendsSession(
+    val socialState: FriendSocialState,
+    val currentUser: UserProfile?,
+    val initialTab: Int = 0
+)
 @Composable
 internal fun TestSection(title: String,content: @Composable ColumnScope.()->Unit) {
     Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp),border=BorderStroke(1.dp,ItvLine),
@@ -1116,6 +1169,7 @@ private fun ObservationTestPage(vm: JevTestViewModel, busy: Boolean) {
                 )
 
                 HorizontalDivider(color = ItvLine.copy(alpha = 0.6f))
+                val ambForLight = snap.ambientSnapshot
                 val bedtimeDetail = when {
                     ctx.isNearOrOccluded -> "센서 가림 감지 (0cm 근접 · 보정 제외)"
                     adj.bedtimeDelta < 0 -> {
@@ -1123,15 +1177,20 @@ private fun ObservationTestPage(vm: JevTestViewModel, busy: Boolean) {
                         val rangeWidth = ctx.recommendedBedtimeRangeMinutes.coerceIn(30, 120)
                         val distStr = when {
                             recDist != null && recDist < 0 -> "권장 취침 ${-recDist}분 전"
-                            recDist != null && recDist < rangeWidth -> "권장 취침 구간 (+${recDist}분)"
-                            recDist != null -> "권장 취침 ${recDist - rangeWidth}분 경과"
+                            recDist != null && recDist < rangeWidth -> "권장 구간 중 (마감 ${rangeWidth - recDist}분 전)"
+                            recDist != null -> "권장 마감 +${recDist - rangeWidth}분"
                             ctx.bedtimeDistanceMinutes != null -> if (ctx.bedtimeDistanceMinutes < 0) "취침 ${-ctx.bedtimeDistanceMinutes}분 전" else "취침 ${ctx.bedtimeDistanceMinutes}분 경과"
                             else -> "취침 임박"
                         }
-                        val lightPrefix = if ((ctx.ambientLux ?: 999f) <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.DARK_LUX_THRESHOLD) "암실 시청 · " else ""
+                        val lightPrefix = when {
+                            ambForLight.effectiveDarkRoom -> "암실 시청 · "
+                            ambForLight.isLikelyShadowInLitRoom -> "그늘 차단(비암실) · "
+                            else -> ""
+                        }
                         "$lightPrefix$distStr (${ctx.ambientLux?.toInt() ?: 0}lx · 밝기 ${ctx.screenBrightness ?: 0})"
                     }
                     adj.bedtimeDelta > 0 -> "주간/밝은 환경 (${ctx.ambientLux?.toInt() ?: 0}lx · 밝기 ${ctx.screenBrightness ?: 0})"
+                    ambForLight.isLikelyShadowInLitRoom -> "그림자/그늘 제외 · 비암실 (${ctx.ambientLux?.toInt() ?: 0}lx · 밝기 ${ctx.screenBrightness ?: 0})"
                     else -> "일반 실내 조명 (${ctx.ambientLux?.toInt() ?: 0}lx · 밝기 ${ctx.screenBrightness ?: 0})"
                 }
                 DeltaFactorRow(
@@ -1328,7 +1387,85 @@ private fun ObservationTestPage(vm: JevTestViewModel, busy: Boolean) {
                 }
             }
 
-            // 4. 세부 관측 맥락 (접기/펼치기 - 갱신 시점 고정)
+            // 4. 취침 3분기 케어 판정 퍼센트 (상시 표시)
+            val ambCard = snap.ambientSnapshot
+            val bedtimePct = ambCard.bedtimeScore.coerceIn(0, 100)
+            val inBedtimeTimeWindow = ambCard.bedtimePhase == com.example.itv.infrastructure.observation.BedtimePhase.APPROACHING ||
+                ambCard.bedtimePhase == com.example.itv.infrastructure.observation.BedtimePhase.PAST_BEDTIME
+            val effectiveDarkGate = !ambCard.isOccluded && !ambCard.isLikelyShadowInLitRoom &&
+                com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEffectiveDarkRoom(
+                    ambientLux = ambCard.lux,
+                    isOccluded = ambCard.isOccluded,
+                    isLikelyShadow = ambCard.isLikelyShadowInLitRoom,
+                    isBedtimeWindow = inBedtimeTimeWindow,
+                    isLyingDown = ambCard.posture == UserPosture.LYING_DOWN,
+                    isTestMode = false,
+                    isEveningOrNight = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEveningOrNightHour(
+                        java.time.LocalTime.now().hour
+                    )
+                )
+            CompactCheckGroup("4. 취침 3분기 케어 판정 (커트라인 60%)") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (ambCard.isBedtimeCandidate) Color(0xFFFEE2E2).copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "취침 판정 점수  ${bedtimePct}% / 100%",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (ambCard.isBedtimeCandidate) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (ambCard.isBedtimeCandidate) "3분기 대상 (60%+)" else "미충족",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (ambCard.isBedtimeCandidate) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { bedtimePct / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = if (ambCard.isBedtimeCandidate) Color(0xFFDC2626) else ItvGreen,
+                            trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                        )
+                        CompactCheckRow(
+                            label = "점수 내역",
+                            value = ambCard.bedtimeScoreBreakdown
+                        )
+                        val shadowStatusStr = if (ambCard.isLikelyShadowInLitRoom) {
+                            val peak = ambCard.recentPeakLux?.toInt()?.let { "${it}lx" } ?: "밝은 실내"
+                            "그늘 차단 (최근 피크 $peak)"
+                        } else {
+                            "통과"
+                        }
+                        CompactCheckRow(
+                            label = "필수 게이트 (AND)",
+                            value = "시간대 ${if (inBedtimeTimeWindow) "✓" else "✕"} · 실질암실 ${if (effectiveDarkGate) "✓" else "✕"} · 그림자가드 $shadowStatusStr · 60%+ ${if (bedtimePct >= 60) "✓" else "✕"}",
+                            highlight = ambCard.isBedtimeCandidate
+                        )
+                        CompactCheckRow(
+                            label = "취침 3분기 설정",
+                            value = if (snap.bedtimeCareEnabled) "ON (자세·조도·시간대 충족 시 작동)" else "OFF (설정에서 비활성화됨)"
+                        )
+                    }
+                }
+            }
+
+            // 5. 세부 관측 맥락 (접기/펼치기 - 갱신 시점 고정)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -2192,7 +2329,8 @@ private fun LongformObservationPage() {
 private fun CalendarRewardPreviewTestPage(
     onLaunchStampPreview: (StampRitualRequest) -> Unit,
     onLaunchChestPreview: (ChestOpeningRequest) -> Unit,
-    onLaunchWeeklyMailboxPreview: (List<WeeklyCoachLetter>, List<MailboxNotice>) -> Unit
+    onLaunchWeeklyMailboxPreview: (List<WeeklyCoachLetter>, List<MailboxNotice>) -> Unit,
+    onLaunchFriendsPreview: (PreviewFriendsSession) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2207,6 +2345,185 @@ private fun CalendarRewardPreviewTestPage(
                 StampCharacterBitmapCache.preload(context, selectedStampCharacter)
                 StampCharacterBitmapCache.getMonochromeOutline(context, selectedStampCharacter)
             }
+        }
+    }
+
+    TestSection("친구와 함께 스트릭 창 미리보기") {
+        Text(
+            text = "실제 홈 상단 '친구' 버튼과 완전히 동일한 화면(FriendTogetherDialog)을 그대로 엽니다. 앞으로 실제 친구 창을 수정하면 미리보기에도 똑같이 반영되며, 응원 보내기·요청 수락/거절·코드 입력·친구 해제까지 모두 눌러볼 수 있어요. (실제 서버 데이터는 바뀌지 않아요)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        onLaunchFriendsPreview(
+                            PreviewFriendsSession(
+                                socialState = FriendTogetherPreviewFixtures.buildEmptySocialState(),
+                                currentUser = FriendTogetherPreviewFixtures.sampleSocialUser(),
+                                initialTab = 0
+                            )
+                        )
+                    }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = ItvCardSurface,
+                    border = BorderStroke(1.5.dp, ItvInkBorder),
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FriendsHeaderIcon(
+                            tint = ItvGreen,
+                            hasAlert = false,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "기본 (친구 없음)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        onLaunchFriendsPreview(
+                            PreviewFriendsSession(
+                                socialState = FriendTogetherPreviewFixtures.buildRichSampleState(),
+                                currentUser = FriendTogetherPreviewFixtures.sampleSocialUser(),
+                                initialTab = 0
+                            )
+                        )
+                    }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = ItvCardSurface,
+                    border = BorderStroke(1.5.dp, ItvInkBorder),
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FriendsHeaderIcon(
+                            tint = ItvGreen,
+                            hasAlert = true,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "친구 4명 + 스탬프 프로필 예시",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = ItvGreen
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    onLaunchFriendsPreview(
+                        PreviewFriendsSession(
+                            socialState = FriendTogetherPreviewFixtures.buildRichSampleState(),
+                            currentUser = FriendTogetherPreviewFixtures.sampleSocialUser(),
+                            initialTab = 0
+                        )
+                    )
+                },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = ItvGreen)
+            ) {
+                Text("친구 있을 때 예시", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = {
+                    onLaunchFriendsPreview(
+                        PreviewFriendsSession(
+                            socialState = FriendTogetherPreviewFixtures.buildRichSampleState(),
+                            currentUser = FriendTogetherPreviewFixtures.sampleSocialUser(),
+                            initialTab = 2
+                        )
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("요청 탭 (수락·취소)", maxLines = 1)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onLaunchFriendsPreview(
+                        PreviewFriendsSession(
+                            socialState = FriendTogetherPreviewFixtures.buildRichSampleState(),
+                            currentUser = FriendTogetherPreviewFixtures.sampleSocialUser(),
+                            initialTab = 1
+                        )
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("친구 추가 탭", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = {
+                    onLaunchFriendsPreview(
+                        PreviewFriendsSession(
+                            socialState = FriendTogetherPreviewFixtures.buildRichSampleState(),
+                            currentUser = FriendTogetherPreviewFixtures.sampleSocialUser(),
+                            initialTab = 3
+                        )
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("설정 탭 (공유)", maxLines = 1)
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                onLaunchFriendsPreview(
+                    PreviewFriendsSession(
+                        socialState = FriendTogetherPreviewFixtures.buildGuestState(),
+                        currentUser = null,
+                        initialTab = 0
+                    )
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("게스트(비로그인)", maxLines = 1)
+        }
+        Button(
+            onClick = {
+                com.example.itv.presentation.coaching.CoachingMonitorService.triggerTestFriendKnock(
+                    context = context,
+                    senderName = "지은"
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("👋 친구 '똑똑' 사전 개입 팝업 미리보기", maxLines = 1)
         }
     }
 

@@ -93,6 +93,7 @@ internal fun WeeklyMailboxDialog(
     notices: List<MailboxNotice> = emptyList(),
     onMarkAsRead: (String) -> Unit,
     onMarkNoticeAsRead: (String) -> Unit = {},
+    onNoticeAction: (MailboxNotice) -> Unit = {},
     onOpenSupportCenter: (SupportTab) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -166,6 +167,7 @@ internal fun WeeklyMailboxDialog(
                                 }
                             },
                             onMarkNoticeAsRead = onMarkNoticeAsRead,
+                            onNoticeAction = onNoticeAction,
                             onOpenSupportCenter = onOpenSupportCenter,
                             onOpenHelp = { showHelpDialog = true },
                             onDismiss = onDismiss,
@@ -332,6 +334,7 @@ private fun MailboxInboxListView(
     notices: List<MailboxNotice>,
     onOpenLetter: (WeeklyCoachLetter) -> Unit,
     onMarkNoticeAsRead: (String) -> Unit,
+    onNoticeAction: (MailboxNotice) -> Unit,
     onOpenSupportCenter: (SupportTab) -> Unit,
     onOpenHelp: () -> Unit,
     onDismiss: () -> Unit,
@@ -493,6 +496,7 @@ private fun MailboxInboxListView(
                                 notice = notice,
                                 isDark = isDark,
                                 onMarkRead = { onMarkNoticeAsRead(notice.id) },
+                                onActionClick = { onNoticeAction(notice) },
                                 modifier = Modifier.animateItem(
                                     placementSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
                                 ),
@@ -641,6 +645,7 @@ private fun MailboxNoticeCard(
     notice: MailboxNotice,
     isDark: Boolean,
     onMarkRead: () -> Unit,
+    onActionClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember(notice.id) { mutableStateOf(false) }
@@ -803,6 +808,48 @@ private fun MailboxNoticeCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
                     lineHeight = 20.sp,
+                )
+            }
+        }
+
+        if (!notice.actionLabel.isNullOrBlank() && !notice.actionKey.isNullOrBlank()) {
+            val isCompletedSurvey = notice.category == MailboxNoticeCategory.SURVEY && notice.isRead && !notice.isPinned
+            val ctaBg = if (isCompletedSurvey) {
+                ItvInsetSurface
+            } else {
+                ItvGreen
+            }
+            val ctaFg = if (isCompletedSurvey) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                Color.White
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ctaBg)
+                    .then(
+                        if (isCompletedSurvey) {
+                            Modifier.border(1.dp, ItvInkBorder.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable {
+                        if (!notice.isRead) {
+                            onMarkRead()
+                        }
+                        onActionClick()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = notice.actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = ctaFg,
                 )
             }
         }

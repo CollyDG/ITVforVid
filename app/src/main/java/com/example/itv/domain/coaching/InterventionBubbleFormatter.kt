@@ -83,10 +83,30 @@ object InterventionBubbleFormatter {
         val r = reason.trim()
         val hasDark = r.contains("어두") || r.contains("암실") || r.contains("불을 끈")
 
-        // 1. 취침 시각 지연 / 취침 시간 (+ 암실 결합)
+        // 1. 취침 시각 지연 / 권장 취침 구간·마감 (+ 암실 결합)
         if (r.contains("취침")) {
             val min = NUM_MIN_REGEX.find(r)?.groupValues?.get(1)
+            if (r.contains("마감")) {
+                return when {
+                    (r.contains("남았") || r.contains("전")) && min != null && hasDark ->
+                        ReasonBadge("🌙 마감 ${min}분전·암실", isAlert = true)
+                    (r.contains("남았") || r.contains("전")) && min != null ->
+                        ReasonBadge("🌙 권장 마감 ${min}분 전", isAlert = true)
+                    min != null && hasDark ->
+                        ReasonBadge("⏰ 마감 +${min}분·암실", isAlert = true)
+                    min != null ->
+                        ReasonBadge("⏰ 권장 마감 +${min}분", isAlert = true)
+                    hasDark ->
+                        ReasonBadge("⏰ 권장 마감·암실", isAlert = true)
+                    else ->
+                        ReasonBadge("⏰ 권장 취침 마감", isAlert = true)
+                }
+            }
             return when {
+                r.contains("권장 취침") && !r.contains("전") && min == null && hasDark ->
+                    ReasonBadge("🌙 권장 취침·암실", isAlert = true)
+                r.contains("권장 취침") && !r.contains("전") && min == null ->
+                    ReasonBadge("🌙 권장 취침 중", isAlert = true)
                 r.contains("전") && min != null && hasDark -> ReasonBadge("🌙 취침 ${min}분전·암실", isAlert = true)
                 r.contains("전") && min != null -> ReasonBadge("🌙 취침 ${min}분 전", isAlert = true)
                 r.contains("전") && hasDark -> ReasonBadge("🌙 취침 전·암실", isAlert = true)

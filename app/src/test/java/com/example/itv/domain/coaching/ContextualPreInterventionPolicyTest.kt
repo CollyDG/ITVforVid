@@ -59,21 +59,67 @@ class ContextualPreInterventionPolicyTest {
 
     @Test
     fun darkRoomWithBrightScreenTriggersEyeStrainPreIntervention() {
-        val triggered = ContextualPreInterventionPolicy.evaluate(
-            ambientLux = 8f,
+        // 주간·비누움: 4 lx 그림자나 90초 짧은 암실은 차단되고, 3 lx 이하 완전 암실 3분+ 지속 시 발동
+        assertNull(
+            ContextualPreInterventionPolicy.evaluate(
+                ambientLux = 5f,
+                isOccluded = false,
+                bedtimeDistanceMinutes = -300,
+                isPastBedtime = false,
+                isApproachingBedtime = false,
+                continuousUsedMs = 5 * 60_000L,
+                darkAccumulatedMs = 4 * 60_000L,
+                alreadyTriggeredInSession = false,
+                screenBrightness = 140,
+                isEveningOrNight = false
+            )
+        )
+        assertNull(
+            ContextualPreInterventionPolicy.evaluate(
+                ambientLux = 2f,
+                isOccluded = false,
+                bedtimeDistanceMinutes = -300,
+                isPastBedtime = false,
+                isApproachingBedtime = false,
+                continuousUsedMs = 3 * 60_000L,
+                darkAccumulatedMs = 90_000L,
+                alreadyTriggeredInSession = false,
+                screenBrightness = 140,
+                isEveningOrNight = false
+            )
+        )
+        val triggeredDaytime = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 2f,
             isOccluded = false,
             bedtimeDistanceMinutes = -300,
+            isPastBedtime = false,
+            isApproachingBedtime = false,
+            continuousUsedMs = 4 * 60_000L,
+            darkAccumulatedMs = 3 * 60_000L,
+            alreadyTriggeredInSession = false,
+            screenBrightness = 140,
+            isEveningOrNight = false
+        )
+        assertNotNull(triggeredDaytime)
+        assertEquals(PreInterventionKind.DARK_BRIGHT_SCREEN, triggeredDaytime!!.kind)
+        assertEquals("⚠️ 암실·밝은 화면", triggeredDaytime.bubbleContent.badges.first().text)
+        assertTrue(triggeredDaytime.bubbleContent.headline.length <= 16)
+
+        // 야간(20시~07시) 또는 누운 자세에서는 5 lx / 90초 암실만으로 빠르게 발동
+        val triggeredEvening = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 5f,
+            isOccluded = false,
+            bedtimeDistanceMinutes = -180,
             isPastBedtime = false,
             isApproachingBedtime = false,
             continuousUsedMs = 3 * 60_000L,
             darkAccumulatedMs = 90_000L,
             alreadyTriggeredInSession = false,
-            screenBrightness = 140 // > 75 (밝은 화면)
+            screenBrightness = 140,
+            isEveningOrNight = true
         )
-        assertNotNull(triggered)
-        assertEquals(PreInterventionKind.DARK_BRIGHT_SCREEN, triggered!!.kind)
-        assertEquals("⚠️ 암실·밝은 화면", triggered.bubbleContent.badges.first().text)
-        assertTrue(triggered.bubbleContent.headline.length <= 16)
+        assertNotNull(triggeredEvening)
+        assertEquals(PreInterventionKind.DARK_BRIGHT_SCREEN, triggeredEvening!!.kind)
     }
 
     @Test
@@ -127,33 +173,52 @@ class ContextualPreInterventionPolicyTest {
 
     @Test
     fun darkRoomWithDimScreenTriggersAfterSustainedDarkUsage() {
-        val tooShortDark = ContextualPreInterventionPolicy.evaluate(
-            ambientLux = 8f,
+        // 주간·비누움: 3 lx 이하 완전 암실 5분 + 사용 8분 이상이어야 발동 (3분만으로는 미달)
+        val tooShortDarkDaytime = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 2f,
             isOccluded = false,
             bedtimeDistanceMinutes = -400,
             isPastBedtime = false,
             isApproachingBedtime = false,
             continuousUsedMs = 10 * 60_000L,
-            darkAccumulatedMs = 2 * 60_000L, // 암실 체류 2분뿐 (3분 필요)
+            darkAccumulatedMs = 3 * 60_000L,
             alreadyTriggeredInSession = false,
-            screenBrightness = 35 // <= 75 (어두운 화면)
+            screenBrightness = 35,
+            isEveningOrNight = false
         )
-        assertNull(tooShortDark)
+        assertNull(tooShortDarkDaytime)
 
-        val triggered = ContextualPreInterventionPolicy.evaluate(
-            ambientLux = 8f,
+        val triggeredDaytime = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 2f,
             isOccluded = false,
             bedtimeDistanceMinutes = -400,
+            isPastBedtime = false,
+            isApproachingBedtime = false,
+            continuousUsedMs = 8 * 60_000L,
+            darkAccumulatedMs = 5 * 60_000L,
+            alreadyTriggeredInSession = false,
+            screenBrightness = 35,
+            isEveningOrNight = false
+        )
+        assertNotNull(triggeredDaytime)
+        assertEquals(PreInterventionKind.DARK_DIM_SCREEN, triggeredDaytime!!.kind)
+        assertEquals("🌙 암실·어두운 화면", triggeredDaytime.bubbleContent.badges.first().text)
+
+        // 야간 또는 누운 자세: 3분 암실 + 6분 사용으로 기존처럼 발동
+        val triggeredEvening = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 4f,
+            isOccluded = false,
+            bedtimeDistanceMinutes = -180,
             isPastBedtime = false,
             isApproachingBedtime = false,
             continuousUsedMs = 6 * 60_000L,
             darkAccumulatedMs = 3 * 60_000L,
             alreadyTriggeredInSession = false,
-            screenBrightness = 35
+            screenBrightness = 35,
+            isEveningOrNight = true
         )
-        assertNotNull(triggered)
-        assertEquals(PreInterventionKind.DARK_DIM_SCREEN, triggered!!.kind)
-        assertEquals("🌙 암실·어두운 화면", triggered.bubbleContent.badges.first().text)
+        assertNotNull(triggeredEvening)
+        assertEquals(PreInterventionKind.DARK_DIM_SCREEN, triggeredEvening!!.kind)
     }
 
     @Test
@@ -275,64 +340,90 @@ class ContextualPreInterventionPolicyTest {
 
     @Test
     fun effectiveDarkRoomBlocksDaytimeHeadShadowAndAllowsBedtimeOrTestMode() {
-        // 일상 시간대·비누움 자세: 12 lx(머리/책상 그림자 구간)는 암실로 판정하지 않음 (8 lx 이하만)
+        // 주간(07~20시)·비누움 자세: 4~12 lx(머리/책상 그림자 구간)는 암실로 판정하지 않음 (3 lx 이하만)
         assertFalse(
             ContextualPreInterventionPolicy.isEffectiveDarkRoom(
-                ambientLux = 12f,
+                ambientLux = 5f,
                 isOccluded = false,
                 isLikelyShadow = false,
                 isBedtimeWindow = false,
                 isLyingDown = false,
-                isTestMode = false
+                isTestMode = false,
+                isEveningOrNight = false
             )
         )
+        assertTrue(
+            ContextualPreInterventionPolicy.isEffectiveDarkRoom(
+                ambientLux = 3f,
+                isOccluded = false,
+                isLikelyShadow = false,
+                isBedtimeWindow = false,
+                isLyingDown = false,
+                isTestMode = false,
+                isEveningOrNight = false
+            )
+        )
+
+        // 저녁·야간(20~07시) 비누움: 6 lx까지 허용(얼굴 반사광 수용), 7 lx는 차단
+        assertTrue(
+            ContextualPreInterventionPolicy.isEffectiveDarkRoom(
+                ambientLux = 6f,
+                isOccluded = false,
+                isLikelyShadow = false,
+                isBedtimeWindow = false,
+                isLyingDown = false,
+                isTestMode = false,
+                isEveningOrNight = true
+            )
+        )
+        assertFalse(
+            ContextualPreInterventionPolicy.isEffectiveDarkRoom(
+                ambientLux = 7f,
+                isOccluded = false,
+                isLikelyShadow = false,
+                isBedtimeWindow = false,
+                isLyingDown = false,
+                isTestMode = false,
+                isEveningOrNight = true
+            )
+        )
+
+        // 취침 시간대 또는 누운 자세: 8 lx까지 암실 허용, 10 lx는 차단
         assertTrue(
             ContextualPreInterventionPolicy.isEffectiveDarkRoom(
                 ambientLux = 8f,
                 isOccluded = false,
                 isLikelyShadow = false,
-                isBedtimeWindow = false,
-                isLyingDown = false,
-                isTestMode = false
-            )
-        )
-
-        // 취침 시간대 또는 누운 자세: 12 lx까지 암실 허용
-        assertTrue(
-            ContextualPreInterventionPolicy.isEffectiveDarkRoom(
-                ambientLux = 12f,
-                isOccluded = false,
-                isLikelyShadow = false,
                 isBedtimeWindow = true,
                 isLyingDown = false,
                 isTestMode = false
             )
         )
         assertTrue(
+            ContextualPreInterventionPolicy.isEffectiveDarkRoom(
+                ambientLux = 7f,
+                isOccluded = false,
+                isLikelyShadow = false,
+                isBedtimeWindow = false,
+                isLyingDown = true,
+                isTestMode = false
+            )
+        )
+        assertFalse(
             ContextualPreInterventionPolicy.isEffectiveDarkRoom(
                 ambientLux = 10f,
                 isOccluded = false,
                 isLikelyShadow = false,
-                isBedtimeWindow = false,
-                isLyingDown = true,
-                isTestMode = false
-            )
-        )
-        assertFalse(
-            ContextualPreInterventionPolicy.isEffectiveDarkRoom(
-                ambientLux = 15f,
-                isOccluded = false,
-                isLikelyShadow = false,
                 isBedtimeWindow = true,
                 isLyingDown = true,
                 isTestMode = false
             )
         )
 
-        // 그림자 가드 발동 시 5 lx라도 암실 차단
+        // 그림자 가드 발동 시 2 lx라도 암실 차단
         assertFalse(
             ContextualPreInterventionPolicy.isEffectiveDarkRoom(
-                ambientLux = 5f,
+                ambientLux = 2f,
                 isOccluded = false,
                 isLikelyShadow = true,
                 isBedtimeWindow = true,
@@ -356,9 +447,9 @@ class ContextualPreInterventionPolicyTest {
 
     @Test
     fun likelyShadowBlocksDarkPreInterventionButPreservesLitBedtimeWarning() {
-        // 밝은 방에서 머리 그림자로 5 lx가 찍혀도 isLikelyShadow=true면 암실 사전 개입 차단
+        // 밝은 방에서 머리 그림자로 2 lx가 찍혀도 isLikelyShadow=true면 암실 사전 개입 차단
         val blockedDaytime = ContextualPreInterventionPolicy.evaluate(
-            ambientLux = 5f,
+            ambientLux = 2f,
             isOccluded = false,
             bedtimeDistanceMinutes = -300,
             isPastBedtime = false,
@@ -373,7 +464,7 @@ class ContextualPreInterventionPolicyTest {
 
         // 취침 초과 + 3분 이상 사용 + isLikelyShadow=true -> 취침 경과는 울리되 '암실' 배지는 붙지 않음
         val litPostBedtime = ContextualPreInterventionPolicy.evaluate(
-            ambientLux = 5f,
+            ambientLux = 2f,
             isOccluded = false,
             bedtimeDistanceMinutes = 25,
             isPastBedtime = true,
@@ -398,50 +489,50 @@ class ContextualPreInterventionPolicyTest {
             deltaMs = 1_000L,
             isActivelyUsingTargetApp = true,
             isEffectiveDark = true,
-            ambientLux = 4f,
+            ambientLux = 2f,
             isOccluded = false
         )
         assertEquals(21_000L, s1.darkAccumulatedMs)
         assertEquals(0L, s1.brightHoldMs)
 
-        // 2. 그림자/중간 조도(15 lx)에서는 1배속 완만 감쇠 (누적 방지)
+        // 2. 그림자/중간 조도(12 lx < 20 lx)에서는 1배속 완만 감쇠 (누적 방지)
         val s2 = ContextualPreInterventionPolicy.stepDarkAccumulation(
             currentDarkMs = s1.darkAccumulatedMs,
             currentBrightHoldMs = s1.brightHoldMs,
             deltaMs = 1_000L,
             isActivelyUsingTargetApp = true,
             isEffectiveDark = false,
-            ambientLux = 15f,
+            ambientLux = 12f,
             isOccluded = false
         )
         assertEquals(20_000L, s2.darkAccumulatedMs)
         assertEquals(0L, s2.brightHoldMs)
 
-        // 3. 밝은 환경(>= 35 lx) 1초: 4배속 감쇠 (20s -> 16s)
+        // 3. 밝은 환경(>= 20 lx) 1초: 4배속 감쇠 (20s -> 16s)
         val s3 = ContextualPreInterventionPolicy.stepDarkAccumulation(
             currentDarkMs = s2.darkAccumulatedMs,
             currentBrightHoldMs = s2.brightHoldMs,
             deltaMs = 1_000L,
             isActivelyUsingTargetApp = true,
             isEffectiveDark = false,
-            ambientLux = 60f,
+            ambientLux = 22f,
             isOccluded = false
         )
         assertEquals(16_000L, s3.darkAccumulatedMs)
         assertEquals(1_000L, s3.brightHoldMs)
 
-        // 4. 밝은 환경 누적 4초 도달 시 즉시 0으로 리셋
+        // 4. 밝은 환경(>= 20 lx) 누적 2초 도달 시 즉시 0으로 리셋
         val s4 = ContextualPreInterventionPolicy.stepDarkAccumulation(
             currentDarkMs = 50_000L,
-            currentBrightHoldMs = 3_000L,
+            currentBrightHoldMs = 1_000L,
             deltaMs = 1_000L,
             isActivelyUsingTargetApp = true,
             isEffectiveDark = false,
-            ambientLux = 80f,
+            ambientLux = 25f,
             isOccluded = false
         )
         assertEquals(0L, s4.darkAccumulatedMs)
-        assertEquals(4_000L, s4.brightHoldMs)
+        assertEquals(2_000L, s4.brightHoldMs)
 
         // 5. deltaMs가 비정상적으로 큰 경우(예: 절전 복귀 60초) 5초로 상한 제한
         val s5 = ContextualPreInterventionPolicy.stepDarkAccumulation(
@@ -454,5 +545,131 @@ class ContextualPreInterventionPolicyTest {
             isOccluded = false
         )
         assertEquals(5_000L, s5.darkAccumulatedMs)
+    }
+
+    @Test
+    fun effectiveBedtimeDistancePrioritizesRecommendedOverEstimated() {
+        val withRecommended = com.example.itv.infrastructure.observation.AmbientSnapshot(
+            lux = 120f,
+            proximityDistanceCm = 5f,
+            proximityMaxRangeCm = 5f,
+            isNear = false,
+            isOccluded = false,
+            screenBrightness = 120,
+            nightModeActive = true,
+            stateLabel = "",
+            explanation = "",
+            recommendedBedtimeDistanceMinutes = 17,
+            bedtimeDistanceMinutes = -103
+        )
+        assertEquals(17, withRecommended.effectiveBedtimeDistanceMinutes)
+
+        val fallbackEstimated = withRecommended.copy(recommendedBedtimeDistanceMinutes = null)
+        assertEquals(-103, fallbackEstimated.effectiveBedtimeDistanceMinutes)
+
+        val windowSnap = withRecommended.copy(
+            recommendedBedtimeStartHour = 23,
+            recommendedBedtimeStartMinute = 0,
+            recommendedBedtimeEndHour = 0,
+            recommendedBedtimeEndMinute = 0
+        )
+        assertTrue(windowSnap.isUsingRecommendedBedtime)
+        assertEquals(60, windowSnap.recommendedBedtimeRangeMinutes)
+        assertEquals("23:00~00:00", windowSnap.recommendedBedtimeWindowLabel)
+    }
+
+    @Test
+    fun recommendedBedtimeThreeZonesProduceNaturalPreInterventionCopy() {
+        // 1. 22:30 (구간 전 -30분): 취침 준비
+        val prep = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 120f,
+            isOccluded = false,
+            bedtimeDistanceMinutes = -30,
+            isPastBedtime = false,
+            isApproachingBedtime = true,
+            continuousUsedMs = 5 * 60_000L,
+            darkAccumulatedMs = 0L,
+            alreadyTriggeredInSession = false,
+            recommendedRangeMinutes = 60,
+            recommendedWindowLabel = "23:00~00:00"
+        )
+        assertNotNull(prep)
+        assertEquals(PreInterventionKind.PRE_BEDTIME_PREP, prep!!.kind)
+        assertTrue(prep.bubbleContent.badges.any { it.text == "🛌 권장 취침 30분 전" })
+        assertTrue(prep.reason.contains("23:00~00:00"))
+
+        // 2. 23:15 (권장 구간 초입 +15분): "지났다"가 아닌 "권장 취침 중"
+        val earlyWindow = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 120f,
+            isOccluded = false,
+            bedtimeDistanceMinutes = 15,
+            isPastBedtime = true,
+            isApproachingBedtime = false,
+            continuousUsedMs = 4 * 60_000L,
+            darkAccumulatedMs = 0L,
+            alreadyTriggeredInSession = false,
+            recommendedRangeMinutes = 60,
+            recommendedWindowLabel = "23:00~00:00"
+        )
+        assertNotNull(earlyWindow)
+        assertEquals(PreInterventionKind.IN_RECOMMENDED_BEDTIME, earlyWindow!!.kind)
+        assertTrue(earlyWindow.bubbleContent.badges.any { it.text == "🌙 권장 취침 중" })
+        assertFalse(earlyWindow.reason.contains("지났"))
+
+        // 3. 23:45 (권장 구간 후반 +45분 · 마감 15분 전): 마감 카운트다운
+        val nearEndWindow = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 3f,
+            isOccluded = false,
+            bedtimeDistanceMinutes = 45,
+            isPastBedtime = true,
+            isApproachingBedtime = false,
+            continuousUsedMs = 3 * 60_000L,
+            darkAccumulatedMs = 80_000L,
+            alreadyTriggeredInSession = false,
+            screenBrightness = 40,
+            recommendedRangeMinutes = 60,
+            recommendedWindowLabel = "23:00~00:00"
+        )
+        assertNotNull(nearEndWindow)
+        assertEquals(PreInterventionKind.IN_RECOMMENDED_BEDTIME, nearEndWindow!!.kind)
+        assertTrue(nearEndWindow.bubbleContent.badges.any { it.text == "🌙 권장 마감 15분 전" })
+
+        // 4. 00:10 (권장 마감 10분 초과 · 시작 기준 +70분): "+70분"이 아닌 "권장 마감 +10분"
+        val pastDeadline = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 3f,
+            isOccluded = false,
+            bedtimeDistanceMinutes = 70,
+            isPastBedtime = true,
+            isApproachingBedtime = false,
+            continuousUsedMs = 2 * 60_000L,
+            darkAccumulatedMs = 60_000L,
+            alreadyTriggeredInSession = false,
+            screenBrightness = 40,
+            recommendedRangeMinutes = 60,
+            recommendedWindowLabel = "23:00~00:00"
+        )
+        assertNotNull(pastDeadline)
+        assertEquals(PreInterventionKind.POST_BEDTIME, pastDeadline!!.kind)
+        assertTrue(pastDeadline.bubbleContent.badges.any { it.text == "⏰ 권장 마감 +10분" })
+        assertTrue(pastDeadline.reason.contains("마감 후 10분"))
+        assertFalse(pastDeadline.reason.contains("70분"))
+
+        // 5. bedtimeCarePrecedingDecision 역시 3구간 분리를 준수
+        val precedingInWindow = ContextualPreInterventionPolicy.bedtimeCarePrecedingDecision(
+            bedtimePassedMinutes = 20,
+            isDarkRoom = true,
+            recommendedRangeMinutes = 60,
+            recommendedWindowLabel = "23:00~00:00"
+        )
+        assertEquals(PreInterventionKind.IN_RECOMMENDED_BEDTIME, precedingInWindow.kind)
+
+        val precedingPastEnd = ContextualPreInterventionPolicy.bedtimeCarePrecedingDecision(
+            bedtimePassedMinutes = 70,
+            isDarkRoom = true,
+            recommendedRangeMinutes = 60,
+            recommendedWindowLabel = "23:00~00:00"
+        )
+        assertEquals(PreInterventionKind.POST_BEDTIME, precedingPastEnd.kind)
+        assertTrue(precedingPastEnd.bubbleContent.badges.any { it.text == "⏰ 권장 마감 +10분" })
     }
 }

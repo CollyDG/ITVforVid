@@ -11,15 +11,19 @@ internal fun queryNightReport(
     days: Int,
     finalizeActiveWake: Boolean = false
 ): NightReport {
+    val now = System.currentTimeMillis()
     val liveSleep = com.example.itv.infrastructure.sleep.SleepWakeCycleStore
         .getLastCompletedSleep(context)
         ?.let { it.sleepStartWallMs to it.sleepEndWallMs }
+    val passiveEpisodes = com.example.itv.infrastructure.sleep.PassiveSleepEpisodeStore
+        .getRecentEpisodes(context, now)
     return RecordService(AndroidRecordSource(context)).nightReport(
         days = days,
-        now = System.currentTimeMillis(),
+        now = now,
         zone = ZoneId.systemDefault(),
         finalizeActiveWake = finalizeActiveWake,
-        fallbackLiveSleep = liveSleep
+        fallbackLiveSleep = liveSleep,
+        passiveEpisodes = passiveEpisodes
     )
 }
 internal fun Context.queryUsageReport(days: Int, targetDate: LocalDate? = null): Report =

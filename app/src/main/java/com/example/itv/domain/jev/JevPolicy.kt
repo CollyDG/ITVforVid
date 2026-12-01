@@ -138,6 +138,10 @@ data class JevContext(
     val ambientLux: Float? = null,
     val screenBrightness: Int? = null,
     val isNearOrOccluded: Boolean = false,
+    /** 그림자 가드(최근 밝은 실내 이력)에 의해 일시 저조도(그늘)로 판정된 경우 true */
+    val isLikelyShadowInLitRoom: Boolean = false,
+    /** 전 모듈 통합 실질 암실 여부 (null이면 단위테스트·레거시 폴백으로 ambientLux 기반 산출) */
+    val isEffectiveDarkRoom: Boolean? = null,
     val bedtimeDistanceMinutes: Int? = null,
     /** 권장 취침 시간대 시작 시각 기준 거리(분): 음수=권장 취침 시작 전, 0..range=권장 취침 구간 내, >range=권장 취침 경과 */
     val recommendedBedtimeDistanceMinutes: Int? = null,
@@ -164,6 +168,11 @@ data class JevContext(
 }
 
 object JevCandidatePolicy {
+    /** 롱폼 연속 영상 전환 후보·사유 공통 기준 횟수 */
+    const val LONGFORM_CHAIN_CANDIDATE_MIN = 3
+    /** 숏폼 누적 스와이프 후보·사유 공통 기준 횟수 */
+    const val SHORTFORM_SWIPE_CANDIDATE_MIN = 30
+
     fun isSwipeOverheated(c: JevContext): Boolean {
         val spm = c.effectiveSpm1m ?: 0.0
         val accel = c.swipeAccel1m ?: 0.0
@@ -204,12 +213,16 @@ object JevCandidatePolicy {
         val rangeWidth = c.recommendedBedtimeRangeMinutes.coerceIn(30, 120)
 
         // 2. Time Window Factor
-        // 권장 취침 시간대(recD)가 있으면 시작 시각 2시간 전부터 1시간 단위 점증 가중치(2~1h 전 0.35~0.55, 1~0h 전 0.65~1.0)를 적용합니다.
+        // 권장 취침 시간대(recD)가 있으면 시작 전 점증 -> 권장 구간 내 점증(0.75->1.00) -> 마감 경과 최대(1.00)로 부드럽게 연결합니다.
         val bedtimeWeight = when {
             d == null -> 0.0
             recD != null -> when {
-                recD in 0..240 -> 1.0 // 권장 취침 시간대 진입 및 경과
-                recD in -60 until 0 -> 0.65 + 0.35 * ((recD + 60).toDouble() / 60.0) // 1시간 전~권장 시작: 0.65 -> 1.00
+                recD in rangeWidth..240 -> 1.0 // 권장 취침 마감 경과 (최대 보호)
+                recD in 0 until rangeWidth -> {
+                    val progress = (recD.toDouble() / rangeWidth.toDouble()).coerceIn(0.0, 1.0)
+                    0.75 + 0.25 * progress // 권장 취침 구간 내: 0.75 -> 1.00 점증
+                }
+                recD in -60 until 0 -> 0.55 + 0.20 * ((recD + 60).toDouble() / 60.0) // 1시간 전~권장 시작: 0.55 -> 0.75
                 recD in -120 until -60 -> 0.35 + 0.20 * ((recD + 120).toDouble() / 60.0) // 2시간 전~1시간 전: 0.35 -> 0.55
                 recD in -180 until -120 -> 0.35 * ((recD + 180).toDouble() / 60.0) // 3시간 전~2시간 전 완만한 도입
                 recD in 241..360 -> 1.0 - 0.70 * ((recD - 240).toDouble() / 120.0) // 새벽 완화
@@ -234,15 +247,13 @@ object JevCandidatePolicy {
             else -> 1.0 // Daytime active hours (4+ hours away from bedtime)
         }
 
-        // 3. Ambient Darkness vs Brightness (공통 암실 임계값 ContextualPreInterventionPolicy.DARK_LUX_THRESHOLD = 20 lx 기준)
-        val darkCap = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.DARK_LUX_THRESHOLD
-        val fullDark = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.FULL_DARK_LUX_THRESHOLD
-        val darknessLevel = when {
-            lux == null -> 0.0
-            lux <= fullDark -> 1.0
-            lux <= darkCap -> ((darkCap - lux) / (darkCap - fullDark)).toDouble().coerceIn(0.0, 1.0)
-            else -> 0.0
-        }
+        // 3. Ambient Darkness vs Brightness (전 모듈 통합 실질 암실 + 그림자 가드 기준 적용)
+        val darknessLevel = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.computeUnifiedDarknessLevel(
+            ambientLux = lux,
+            isOccluded = occluded,
+            isLikelyShadow = c.isLikelyShadowInLitRoom,
+            isEffectiveDark = c.isEffectiveDarkRoom
+        )
 
         val brightnessLevel = when {
             lux == null -> 0.0
@@ -251,18 +262,18 @@ object JevCandidatePolicy {
             else -> 1.0
         }
 
-        // 4. Screen Brightness Factor (0..255)
-        val normBrightness = (brightness ?: 128) / 255.0
+        // 4. Screen Brightness Factor (0..255 · 공통 어두운 화면 경계 DARK_SCREEN_BRIGHTNESS_THRESHOLD = 75 기준)
+        val darkScreenCap = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.DARK_SCREEN_BRIGHTNESS_THRESHOLD.toDouble()
         val dimScreenFactor = when {
             brightness == null -> 0.5
-            normBrightness <= 0.25 -> 1.0
-            normBrightness <= 0.45 -> (0.45 - normBrightness) / 0.20
+            brightness <= darkScreenCap -> 1.0
+            brightness <= 125.0 -> (125.0 - brightness) / (125.0 - darkScreenCap)
             else -> 0.0
         }
         val brightScreenFactor = when {
             brightness == null -> 0.5
-            normBrightness <= 0.40 -> 0.0
-            normBrightness <= 0.65 -> (normBrightness - 0.40) / 0.25
+            brightness <= darkScreenCap -> 0.0
+            brightness <= 165.0 -> (brightness - darkScreenCap) / (165.0 - darkScreenCap)
             else -> 1.0
         }
 
@@ -384,10 +395,10 @@ object JevCandidatePolicy {
             }
             // 유튜브 롱폼 연속 영상 전환(3회 이상) / 숏폼 누적 스와이프(30회 이상)
             val minSwitchMs = minOf(120_000L, s.continuousSeconds * 1000L)
-            if (c.continuousMs >= minSwitchMs && c.consecutiveLongformChainCount >= 3) {
+            if (c.continuousMs >= minSwitchMs && c.consecutiveLongformChainCount >= LONGFORM_CHAIN_CANDIDATE_MIN) {
                 add("LONGFORM_BINGE_CHAIN")
             }
-            if (c.continuousMs >= minSwitchMs && c.shortformSwipeCount >= 30) {
+            if (c.continuousMs >= minSwitchMs && c.shortformSwipeCount >= SHORTFORM_SWIPE_CANDIDATE_MIN) {
                 add("SHORTFORM_SWIPE_COUNT")
             }
         }
@@ -606,8 +617,12 @@ object JevCandidatePolicy {
             val sign = if (adj.bedtimeDelta > 0) "+" else ""
             val recD = c.recommendedBedtimeDistanceMinutes
             val rangeWidth = c.recommendedBedtimeRangeMinutes.coerceIn(30, 120)
-            val isDarkRoom = c.ambientLux != null &&
-                c.ambientLux <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.DARK_LUX_THRESHOLD
+            val isDarkRoom = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.computeUnifiedDarknessLevel(
+                ambientLux = c.ambientLux,
+                isOccluded = c.isNearOrOccluded,
+                isLikelyShadow = c.isLikelyShadowInLitRoom,
+                isEffectiveDark = c.isEffectiveDarkRoom
+            ) > 0.0
             val maxPostBedtimeMin = com.example.itv.domain.sleep.SleepWakeCyclePolicy.MAX_POST_BEDTIME_MINUTES
             val isPostBedtime = (c.bedtimeDistanceMinutes ?: -1) in 0..maxPostBedtimeMin ||
                 (c.bedtimePassedMinutes ?: -1) in 0..maxPostBedtimeMin

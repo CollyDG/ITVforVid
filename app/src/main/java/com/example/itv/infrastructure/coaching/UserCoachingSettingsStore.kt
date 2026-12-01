@@ -22,21 +22,11 @@ class UserCoachingSettingsStore(context: Context) {
 
     fun loadSettings(): UserCoachingSettings {
         val typeStr = prefs.getString(KEY_INTERVENTION_TYPE, InterventionType.CHARACTER_OVERLAY.name)
-        val coachingIntensityStr = prefs.getString(KEY_COACHING_INTENSITY, CoachingIntensity.NORMAL.name)
-        val characterIntensityStr = prefs.getString(KEY_CHARACTER_INTENSITY, CharacterIntensity.NORMAL.name)
         val toneStr = prefs.getString(KEY_TONE, CoachingTone.SOFT.name)
 
         val interventionType = runCatching {
             InterventionType.valueOf(typeStr ?: InterventionType.CHARACTER_OVERLAY.name)
         }.getOrDefault(InterventionType.CHARACTER_OVERLAY)
-
-        val coachingIntensity = runCatching {
-            CoachingIntensity.valueOf(coachingIntensityStr ?: CoachingIntensity.NORMAL.name)
-        }.getOrDefault(CoachingIntensity.NORMAL)
-
-        val characterIntensity = runCatching {
-            CharacterIntensity.valueOf(characterIntensityStr ?: CharacterIntensity.NORMAL.name)
-        }.getOrDefault(CharacterIntensity.NORMAL)
 
         val tone = runCatching {
             CoachingTone.valueOf(toneStr ?: CoachingTone.SOFT.name)
@@ -46,10 +36,11 @@ class UserCoachingSettingsStore(context: Context) {
         val customBedtimeHour = if (prefs.contains(KEY_CUSTOM_BEDTIME_HOUR)) prefs.getInt(KEY_CUSTOM_BEDTIME_HOUR, 23) else null
         val customBedtimeMinute = if (prefs.contains(KEY_CUSTOM_BEDTIME_MINUTE)) prefs.getInt(KEY_CUSTOM_BEDTIME_MINUTE, 30) else null
 
+        // 개입 강도는 수동 선택 없이 상황별 자동 정책(사전 약하게 → 기본 보통 → 2회 저항 시 강하게)으로 통합 운영합니다.
         return UserCoachingSettings(
             interventionType = interventionType,
-            coachingIntensity = coachingIntensity,
-            characterIntensity = characterIntensity,
+            coachingIntensity = CoachingIntensity.NORMAL,
+            characterIntensity = CharacterIntensity.NORMAL,
             tone = tone,
             bedtimeCareEnabled = bedtimeCareEnabled,
             customBedtimeHour = customBedtimeHour,
@@ -60,18 +51,6 @@ class UserCoachingSettingsStore(context: Context) {
     fun updateInterventionType(type: InterventionType) {
         prefs.edit().putString(KEY_INTERVENTION_TYPE, type.name).apply()
         _settings.value = _settings.value.copy(interventionType = type)
-    }
-
-    fun updateCoachingIntensity(intensity: CoachingIntensity) {
-        prefs.edit().putString(KEY_COACHING_INTENSITY, intensity.name).apply()
-        _settings.value = _settings.value.copy(coachingIntensity = intensity)
-    }
-
-    fun updateIntensity(intensity: CoachingIntensity) = updateCoachingIntensity(intensity)
-
-    fun updateCharacterIntensity(intensity: CharacterIntensity) {
-        prefs.edit().putString(KEY_CHARACTER_INTENSITY, intensity.name).apply()
-        _settings.value = _settings.value.copy(characterIntensity = intensity)
     }
 
     fun updateTone(tone: CoachingTone) {
@@ -100,8 +79,8 @@ class UserCoachingSettingsStore(context: Context) {
     fun restoreSettings(settings: UserCoachingSettings) {
         val editor = prefs.edit()
             .putString(KEY_INTERVENTION_TYPE, settings.interventionType.name)
-            .putString(KEY_COACHING_INTENSITY, settings.coachingIntensity.name)
-            .putString(KEY_CHARACTER_INTENSITY, settings.characterIntensity.name)
+            .putString(KEY_COACHING_INTENSITY, CoachingIntensity.NORMAL.name)
+            .putString(KEY_CHARACTER_INTENSITY, CharacterIntensity.NORMAL.name)
             .putString(KEY_TONE, settings.tone.name)
             .putBoolean(KEY_BEDTIME_CARE_ENABLED, settings.bedtimeCareEnabled)
         if (settings.customBedtimeHour != null && settings.customBedtimeMinute != null) {

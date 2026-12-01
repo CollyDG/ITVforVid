@@ -36,8 +36,17 @@ internal fun SleepConfirmationPanel(date:LocalDate, zone:ZoneId, candidates:List
         var end by remember { mutableStateOf(date.atTime(7,0)) }
         var inputError by remember { mutableStateOf<String?>(null) }
         fun submit(a:Long,b:Long,origin:String) { scope.launch {
-            service.save(SleepConfirmation(date.toString(),zone.id,"SLEEP",a,b,origin,System.currentTimeMillis()))
-            if(service.state.value.error==null) { selecting=false; editing=false; onSaved() }
+            val confirmation = SleepConfirmation(date.toString(),zone.id,"SLEEP",a,b,origin,System.currentTimeMillis())
+            service.save(confirmation)
+            if(service.state.value.error==null) {
+                runCatching {
+                    com.example.itv.infrastructure.storage.MonthlyUsageArchiveStore
+                        .applySleepConfirmation(context, confirmation, zone)
+                }
+                com.example.itv.infrastructure.storage.CalendarHealthLoader.clearCache()
+                invalidateSleepTabMemoryCache()
+                selecting=false; editing=false; onSaved()
+            }
         } }
         LaunchedEffect(date) { service.load(date.toString()) }
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -50,8 +59,17 @@ internal fun SleepConfirmationPanel(date:LocalDate, zone:ZoneId, candidates:List
             OutlinedButton(enabled=!state.loading,onClick={selecting=true}, border = btnBorder, colors = btnColors) { Text("수면 시간 선택하기") }
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled=!state.loading,onClick={scope.launch {
-                    service.save(SleepConfirmation(date.toString(),zone.id,"NOT_SLEEP",null,null,"USER",System.currentTimeMillis()))
-                    if(service.state.value.error==null) onSaved()
+                    val confirmation = SleepConfirmation(date.toString(),zone.id,"NOT_SLEEP",null,null,"USER",System.currentTimeMillis())
+                    service.save(confirmation)
+                    if(service.state.value.error==null) {
+                        runCatching {
+                            com.example.itv.infrastructure.storage.MonthlyUsageArchiveStore
+                                .applySleepConfirmation(context, confirmation, zone)
+                        }
+                        com.example.itv.infrastructure.storage.CalendarHealthLoader.clearCache()
+                        invalidateSleepTabMemoryCache()
+                        onSaved()
+                    }
                 }}, border = btnBorder, colors = btnColors) { Text("수면 없음") }
                 OutlinedButton(enabled=!state.loading,onClick={
                     val main=candidates.firstOrNull()
@@ -100,7 +118,7 @@ internal fun SleepConfirmationPanel(date:LocalDate, zone:ZoneId, candidates:List
 }
 
 @Composable
-private fun SleepDateTimePicker(title:String,value:LocalDateTime,onChange:(LocalDateTime)->Unit) {
+internal fun SleepDateTimePicker(title:String,value:LocalDateTime,onChange:(LocalDateTime)->Unit) {
     Text(title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
         NumberScrollPicker("년",(value.year-2..value.year+2).toList(),value.year,Modifier.weight(1.4f)) {year ->

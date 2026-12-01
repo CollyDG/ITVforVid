@@ -371,7 +371,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
     ): Pair<LinearLayout, WindowManager.LayoutParams> {
         val root = LinearLayout(context)
         val userSettings = UserCoachingSettingsStore.getInstance(context).loadSettings()
-        val intensity = intensityOverride ?: userSettings.characterIntensity
+        val intensity = intensityOverride ?: CharacterIntensity.NORMAL
         val tone = toneOverride ?: userSettings.tone
         val s = Session(root, welcome, choice, reasons, intensity, tone, bubbleOverride)
         s.recommendation = recommendation
@@ -609,6 +609,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         s.autoDismissRunnable = Runnable {
             if (!s.committed && !s.stopped) {
                 s.committed = true
+                s.speech.visibility = View.GONE
                 val exitStage = FrameLayout(context).apply {
                     clipChildren = true
                     clipToPadding = false
@@ -645,10 +646,15 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                     }
                     start()
                 }
-                handler.postDelayed({
-                    s.choice?.invoke("나중에", "다음에 다시 찾아올게!")
-                    s.cleanup()
-                }, 550L)
+                val finishExit = Runnable {
+                    if (s.stopped) return@Runnable
+                    s.choice?.invoke(AUTO_DISMISS_CHOICE, "다음에 다시 찾아올게!")
+                    if (!s.stopped) {
+                        s.cleanup()
+                    }
+                }
+                s.reaction = finishExit
+                handler.postDelayed(finishExit, 550L)
             }
         }
         handler.postDelayed(s.autoDismissRunnable!!, 6000L)
@@ -937,7 +943,12 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         }
         s.screenOffReceiver = screenOffReceiver
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
-        context.registerReceiver(screenOffReceiver, filter)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            context.registerReceiver(screenOffReceiver, filter)
+        }
     }
 
     /**
@@ -1359,6 +1370,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
     }
 
     companion object {
+        const val AUTO_DISMISS_CHOICE = "__AUTO_DISMISS__"
+
         fun formatReasonLines(
             reasons: List<String>,
             maxLines: Int = 2
@@ -1472,6 +1485,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
     private fun startBubbleFollow(s: Session, width: Int, height: Int) {
         stopBubbleFollow(s)
         val follow = object : Runnable {
+            private var lastPointerRatio = -1f
+            private var lastAbove: Boolean? = null
             override fun run() {
                 if (s.stopped) return
                 s.speechParams?.let { sp ->
@@ -1484,8 +1499,14 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                     val prevY = sp.y
                     val nextX = prevX + ((tx - prevX) * 0.38f).toInt().let { if (it == 0) tx - prevX else it }
                     val nextY = prevY + ((ty - prevY) * 0.38f).toInt().let { if (it == 0) ty - prevY else it }
-                    (s.speech.background as? com.example.itv.presentation.character.PuppyBubbleDrawable)?.pointToward((cx - nextX).toFloat() / sp.width, above)
-                    if (s.speech.visibility == View.VISIBLE && (nextX != prevX || nextY != prevY)) {
+                    val moved = nextX != prevX || nextY != prevY
+                    val pointerRatio = (cx - nextX).toFloat() / sp.width.coerceAtLeast(1)
+                    if (moved || lastAbove != above || kotlin.math.abs(pointerRatio - lastPointerRatio) >= 0.015f) {
+                        lastAbove = above
+                        lastPointerRatio = pointerRatio
+                        (s.speech.background as? com.example.itv.presentation.character.PuppyBubbleDrawable)?.pointToward(pointerRatio, above)
+                    }
+                    if (s.speech.visibility == View.VISIBLE && moved) {
                         sp.x = nextX
                         sp.y = nextY
                         try { wm.updateViewLayout(s.speech, sp) } catch (_: Exception) {}
@@ -1536,7 +1557,6 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                         beginGrab()
                     }
                     if (dragging) {
-                        s.onInteraction?.invoke(true)
                         val nextX = (startX + dx).toInt().coerceIn(0, (width - size).coerceAtLeast(0))
                         val nextY = (startY + dy).toInt().coerceIn(0, (height - size).coerceAtLeast(0))
                         val moved = (nextX != s.dogParams.x || nextY != s.dogParams.y)
@@ -1597,7 +1617,12 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                             }
                         }
                         if (moved) {
-                            try { wm.updateViewLayout(s.dog, s.dogParams) } catch (_: Exception) {}
+                            // 120Hz~240Hz 터치 샘플링 시 WindowManager Binder IPC 폭주를 막기 위해 60Hz(16ms) 상한 적용
+                            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                            if (nowElapsed - s.lastDogLayoutUpdateElapsed >= 16L) {
+                                s.lastDogLayoutUpdateElapsed = nowElapsed
+                                try { wm.updateViewLayout(s.dog, s.dogParams) } catch (_: Exception) {}
+                            }
                         }
                     }
                 }
@@ -1605,7 +1630,6 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                     s.hold?.let { handler.removeCallbacks(it) }
                     stopBubbleFollow(s)
                     s.shake?.cancel(); s.dog.rotation = 0f; s.hoveringPen = false
-                    s.onInteraction?.invoke(false)
                     if (dragging) {
                         val cx = s.dogParams.x + size / 2; val cy = s.dogParams.y + size / 2; val edge = dp(48)
                         val title = when {
@@ -1618,6 +1642,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                         val restSec = com.example.itv.domain.coaching.TestCoachingPolicy.REST_MS / 1000L
                         if (title != null) {
                             s.committed = true
+                            // 선택 확정 콜백을 먼저 실행하여 reactionInProgress로 전환된 뒤 상호작용 종료를 알림
+                            // (전환 찰나에 타이머·tick이 개입을 끊는 레이스 방지)
                             s.choice?.invoke(
                                 title,
                                 when (title) {
@@ -1626,15 +1652,18 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                                     else -> "닫았어요."
                                 }
                             )
+                            s.onInteraction?.invoke(false)
                         } else {
                             s.dogParams.x = s.homeX; s.dogParams.y = s.homeY
                             try { wm.updateViewLayout(s.dog, s.dogParams) } catch (_: Exception) {}
                             s.speech.text = "목표 영역에 놓아 주세요."
                             snapSpeechToDog(s, width, height, preferBelow = false)
                             startTailWagging(s)
+                            s.onInteraction?.invoke(false)
                         }
                     } else {
                         startTailWagging(s)
+                        s.onInteraction?.invoke(false)
                     }
                     dragging = false
                 }
@@ -1690,9 +1719,11 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                     }
-                    wm.addView(dimScrim, scrimParams)
-                    s.windows.add(dimScrim)
-                    dimScrim.animate().alpha(0.85f).setDuration(800L).start()
+                    try {
+                        wm.addView(dimScrim, scrimParams)
+                        s.windows.add(dimScrim)
+                        dimScrim.animate().alpha(0.85f).setDuration(800L).start()
+                    } catch (_: Exception) {}
                 }
 
                 // 2. 강아지 캐릭터 배치
@@ -1715,19 +1746,32 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                     s.dog.translationY = s.dogParams.y.toFloat()
                     s.dog.bringToFront()
                 } else {
-                    s.animStage?.let { stage ->
+                    val detachedFromStage = s.animStage?.let { stage ->
                         stage.removeView(s.dog)
                         try { wm.removeView(stage) } catch (_: Exception) {}
                         s.windows.remove(stage)
                         s.animStage = null
-                    }
+                        true
+                    } ?: false
+                    s.dog.scaleX = 1f
+                    s.dog.scaleY = 1f
+                    s.dog.rotation = 0f
                     s.dog.translationX = 0f
                     s.dog.translationY = 0f
-                    try {
-                        wm.removeView(s.dog)
-                        wm.addView(s.dog, s.dogParams)
-                    } catch (_: Exception) {
-                        try { wm.updateViewLayout(s.dog, s.dogParams) } catch (_: Exception) {}
+                    // 이미 독립 창으로 부착돼 있다면 remove+add 대신 updateViewLayout으로 깜빡임·프레임 드랍 방지
+                    if (!detachedFromStage && s.dog.isAttachedToWindow) {
+                        try {
+                            wm.updateViewLayout(s.dog, s.dogParams)
+                        } catch (_: Exception) {
+                            try { wm.addView(s.dog, s.dogParams) } catch (_: Exception) {}
+                        }
+                    } else {
+                        try {
+                            wm.addView(s.dog, s.dogParams)
+                            if (s.dog !in s.windows) s.windows.add(s.dog)
+                        } catch (_: Exception) {
+                            try { wm.updateViewLayout(s.dog, s.dogParams) } catch (_: Exception) {}
+                        }
                     }
                 }
 
@@ -1885,7 +1929,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                             setColor(Color.rgb(46, 125, 50))
                             cornerRadius = dp(12).toFloat()
                         }
-                        setOnClickListener {
+                        setOnClickListener { btn ->
+                            btn.isEnabled = false
                             s.reaction?.let { handler.removeCallbacks(it) }
                             s.reaction = null
                             try { wm.removeView(cardHost) } catch (_: Exception) {}
@@ -1911,8 +1956,27 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 val cardX = (screenWidth - cardWidth) / 2
                 val cardY = if (isLandscape) dp(12) else ((screenHeight - dp(260)) / 2).coerceAtLeast(dp(40))
                 val cardParams = params(cardWidth, WindowManager.LayoutParams.WRAP_CONTENT, cardX, cardY, touch = true)
-                wm.addView(cardHost, cardParams)
-                s.windows.add(cardHost)
+                val addedCard = try {
+                    wm.addView(cardHost, cardParams)
+                    s.windows.add(cardHost)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                if (!addedCard) {
+                    if (!isStrong) {
+                        showMissionCountdownHud(
+                            rec = rec,
+                            targetTimeStr = targetTimeStr,
+                            restDisplayDesc = restDisplayDesc,
+                            prepareSeconds = prepareSeconds
+                        )
+                        val callback = s.reactionFinished
+                        s.reactionFinished = null
+                        callback?.invoke()
+                    }
+                    return
+                }
 
                 if (isStrong) {
                     // 강한 개입: 화면을 끄고 휴식을 완료할 때까지 미션 창과 캐릭터를 유지 (카운트다운으로 사라지지 않음)
@@ -1973,8 +2037,15 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
 
     private var activeCountdownHudView: View? = null
     private var activeCountdownReceiver: BroadcastReceiver? = null
+    private var activeCountdownTimerRunnable: Runnable? = null
+
+    fun isMissionCountdownHudShowing(): Boolean = activeCountdownHudView != null
 
     fun dismissMissionCountdownHud() {
+        activeCountdownTimerRunnable?.let {
+            handler.removeCallbacks(it)
+            activeCountdownTimerRunnable = null
+        }
         activeCountdownReceiver?.let {
             try { context.unregisterReceiver(it) } catch (_: Exception) {}
             activeCountdownReceiver = null
@@ -1982,6 +2053,17 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         activeCountdownHudView?.let {
             try { wm.removeView(it) } catch (_: Exception) {}
             activeCountdownHudView = null
+        }
+    }
+
+    private fun formatRemainingRestText(seconds: Long): String {
+        val safeSec = seconds.coerceAtLeast(1L)
+        val min = safeSec / 60L
+        val sec = safeSec % 60L
+        return when {
+            min > 0L && sec > 0L -> "${min}분 ${sec}초"
+            min > 0L -> "${min}분"
+            else -> "${sec}초"
         }
     }
 
@@ -2011,10 +2093,9 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             elevation = dp(14).toFloat()
         }
 
-        val headerText = if (isResume && remainingRestSeconds != null) {
-            val remMin = (remainingRestSeconds + 59L) / 60L
-            val remStr = if (remainingRestSeconds >= 60L) "${remMin}분" else "${remainingRestSeconds}초"
-            "⏰ 남은 휴식: ${remStr} ($targetTimeStr)"
+        val resumeText = remainingRestSeconds?.let { formatRemainingRestText(it) }
+        val headerText = if (isResume && resumeText != null) {
+            "⏰ 남은 휴식: $resumeText"
         } else {
             "⏰ 목표: $targetTimeStr ($restDisplayDesc 휴식)"
         }
@@ -2053,7 +2134,9 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
 
         if (rec.isFacedownRequired) {
             val facedownNote = TextView(context).apply {
-                text = KoreanTextWrapUtils.preventAwkwardWrap("📱 폰을 엎어두면 화면이 꺼져요")
+                text = KoreanTextWrapUtils.preventAwkwardWrap(
+                    if (isResume) "📱 폰을 엎어두면 화면이 꺼지고 휴식이 이어져요" else "📱 폰을 엎어두면 화면이 꺼져요"
+                )
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setTextColor(Color.rgb(194, 65, 12))
@@ -2063,7 +2146,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             hudCard.addView(facedownNote)
         } else if (isResume) {
             val resumeNote = TextView(context).apply {
-                text = KoreanTextWrapUtils.preventAwkwardWrap("💡 화면을 끄면 휴식이 이어져요")
+                text = KoreanTextWrapUtils.preventAwkwardWrap("💡 화면을 끄면 남은 휴식이 이어져요")
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setTextColor(Color.rgb(46, 125, 50))
@@ -2084,13 +2167,13 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             setPadding(0, if (isLandscape) dp(6) else dp(8), 0, 0)
         }
         val timerLabel = TextView(context).apply {
-            text = "남은 시간 : "
+            text = if (isResume) "남은 휴식 시간 : " else "남은 시간 : "
             textSize = 13f
             setTextColor(Color.rgb(100, 116, 139))
         }
         val timerCount = TextView(context).apply {
-            text = if (isResume && remainingRestSeconds != null) {
-                if (remainingRestSeconds >= 60L) "${remainingRestSeconds / 60L}분 ${remainingRestSeconds % 60L}초" else "${remainingRestSeconds}초"
+            text = if (isResume && resumeText != null) {
+                resumeText
             } else {
                 "${prepareSeconds}초"
             }
@@ -2112,35 +2195,37 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             return
         }
 
-        var remainingSeconds = prepareSeconds
-        val timerRunnable = object : Runnable {
-            override fun run() {
-                if (activeCountdownHudView !== hudCard) return
-                remainingSeconds -= 1
-                if (remainingSeconds > 0) {
-                    if (!isResume) {
+        // 남은 휴식 시간 HUD(isResume = true)는 실제로 휴식 시간을 모두 채울 때까지 자동 소멸시키지 않습니다.
+        // 초기 미션 시작 준비 HUD(isResume = false)만 준비 카운트다운(prepareSeconds)을 진행합니다.
+        if (!isResume && prepareSeconds > 0L) {
+            var remainingSeconds = prepareSeconds
+            val timerRunnable = object : Runnable {
+                override fun run() {
+                    if (activeCountdownHudView !== hudCard) return
+                    remainingSeconds -= 1
+                    if (remainingSeconds > 0) {
                         timerCount.text = "${remainingSeconds}초"
-                    }
-                    handler.postDelayed(this, 1000L)
-                } else {
-                    if (!isResume) {
+                        handler.postDelayed(this, 1000L)
+                    } else {
                         timerCount.text = "0초"
-                    }
-                    handler.postDelayed({
-                        if (activeCountdownHudView === hudCard) {
-                            dismissMissionCountdownHud()
+                        val dismissRunnable = Runnable {
+                            if (activeCountdownHudView === hudCard) {
+                                dismissMissionCountdownHud()
+                            }
                         }
-                    }, 500L)
+                        activeCountdownTimerRunnable = dismissRunnable
+                        handler.postDelayed(dismissRunnable, 500L)
+                    }
                 }
             }
+            activeCountdownTimerRunnable = timerRunnable
+            handler.postDelayed(timerRunnable, 1000L)
         }
-        handler.postDelayed(timerRunnable, 1000L)
 
         // 화면이 꺼지면 즉시 HUD 제거
         val offReceiver = object : BroadcastReceiver() {
             override fun onReceive(p0: Context?, intent: Intent?) {
                 if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                    handler.removeCallbacks(timerRunnable)
                     dismissMissionCountdownHud()
                 }
             }

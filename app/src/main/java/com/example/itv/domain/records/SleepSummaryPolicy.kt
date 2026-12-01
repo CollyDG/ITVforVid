@@ -117,8 +117,101 @@ internal object SleepSummaryPolicy {
         return (avgMinuteOfDay / 60).toInt() to (avgMinuteOfDay % 60).toInt()
     }
 
+    private data class ValidSleepSample(
+        val wakeDate: LocalDate,
+        val startMs: Long,
+        val endMs: Long
+    )
+
+    private const val MIN_UNAMBIGUOUS_WINNER_SCORE = 65.0
+    private const val MAX_UNAMBIGUOUS_RUNNER_UP_SCORE = 35.0
+
     /**
-     * 사용자가 직접 확인한 유효 수면 기록 또는 후보가 하나뿐인 날의 기록을 모아
+     * Collects reliable sleep samples for personal baseline learning:
+     * - Pass 1: user-confirmed `SLEEP` days and unconfirmed single-candidate days.
+     * - Pass 2: unconfirmed multi-candidate days where one candidate is clearly the real nighttime
+     *   sleep (e.g., daytime work/school gap + nighttime 7h sleep) and the runner-up is clearly not
+     *   a competing sleep interval (`!ambiguity.isAmbiguous`, top1 >= 65, top2 < 35).
+     */
+    private fun collectValidSleepSamples(
+        confirmations: Map<String, SleepConfirmation>,
+        candidates: List<NightSegment>,
+        zone: ZoneId
+    ): List<ValidSleepSample> {
+        val allDates = (confirmations.keys + candidates.map { it.wakeDate.toString() }).distinct()
+        val candidatesByDate = candidates
+            .filter { it.end != null && it.start < it.end }
+            .groupBy { it.wakeDate }
+
+        val confirmedAndSingle = mutableListOf<ValidSleepSample>()
+        val multiCandidateDates = mutableListOf<Pair<LocalDate, List<NightSegment>>>()
+
+        for (dateStr in allDates) {
+            val conf = confirmations[dateStr]
+            if (conf != null) {
+                if (conf.choice == "SLEEP" && conf.startMs != null && conf.endMs != null && conf.startMs < conf.endMs) {
+                    val wakeDate = try {
+                        LocalDate.parse(dateStr)
+                    } catch (_: Exception) {
+                        Instant.ofEpochMilli(conf.endMs).atZone(zone).toLocalDate()
+                    }
+                    confirmedAndSingle.add(ValidSleepSample(wakeDate, conf.startMs, conf.endMs))
+                }
+            } else {
+                val date = try { LocalDate.parse(dateStr) } catch (_: Exception) { null } ?: continue
+                val dayCandidates = candidatesByDate[date].orEmpty()
+                when {
+                    dayCandidates.size == 1 -> {
+                        val single = dayCandidates.first()
+                        confirmedAndSingle.add(ValidSleepSample(date, single.start, single.end!!))
+                    }
+                    dayCandidates.size >= 2 -> {
+                        multiCandidateDates.add(date to dayCandidates)
+                    }
+                }
+            }
+        }
+
+        if (multiCandidateDates.isEmpty()) return confirmedAndSingle
+
+        val prelimRef = if (confirmedAndSingle.isNotEmpty()) {
+            val (avgStartH, avgStartM) = circularAverageMinute(confirmedAndSingle.map { it.startMs }, zone)
+            val (avgEndH, avgEndM) = circularAverageMinute(confirmedAndSingle.map { it.endMs }, zone)
+            val avgDur = confirmedAndSingle.map { (it.endMs - it.startMs) / 60_000L }.average().toLong()
+            HabitualSleepReference(
+                avgStartMinute = avgStartH * 60 + avgStartM,
+                avgEndMinute = avgEndH * 60 + avgEndM,
+                avgDurationMinutes = avgDur,
+                sampleCount = confirmedAndSingle.size
+            )
+        } else {
+            null
+        }
+
+        val allSamples = confirmedAndSingle.toMutableList()
+        for ((date, dayCandidates) in multiCandidateDates) {
+            val check = SleepPlausibilityPolicy.evaluateAmbiguity(
+                candidates = dayCandidates,
+                zone = zone,
+                reference = prelimRef
+            )
+            if (!check.isAmbiguous && check.rankedCandidates.size >= 2) {
+                val top1 = check.rankedCandidates[0]
+                val top2 = check.rankedCandidates[1]
+                val endMs = top1.segment.end
+                if (endMs != null &&
+                    top1.score >= MIN_UNAMBIGUOUS_WINNER_SCORE &&
+                    top2.score < MAX_UNAMBIGUOUS_RUNNER_UP_SCORE
+                ) {
+                    allSamples.add(ValidSleepSample(date, top1.segment.start, endMs))
+                }
+            }
+        }
+        return allSamples
+    }
+
+    /**
+     * 사용자가 직접 확인한 유효 수면 기록, 단일 후보일, 그리고 명백한 주 수면이 구분되는 다중 후보일의 기록을 모아
      * 전체 평균 취침 시각 및 수면 길이를 계산합니다.
      */
     fun estimateBedtimeWindow(
@@ -126,35 +219,15 @@ internal object SleepSummaryPolicy {
         candidates: List<NightSegment> = emptyList(),
         zone: ZoneId = ZoneId.systemDefault()
     ): EstimatedBedtimeWindow? {
-        val allDates = (confirmations.keys + candidates.map { it.wakeDate.toString() }).distinct()
-        val validSegments = mutableListOf<Pair<Long, Long>>() // startMs to endMs
+        val validSamples = collectValidSleepSamples(confirmations, candidates, zone)
+        if (validSamples.isEmpty()) return null
 
-        for (dateStr in allDates) {
-            val conf = confirmations[dateStr]
-            if (conf != null) {
-                if (conf.choice == "SLEEP" && conf.startMs != null && conf.endMs != null && conf.startMs < conf.endMs) {
-                    validSegments.add(conf.startMs to conf.endMs)
-                }
-            } else {
-                val date = try { LocalDate.parse(dateStr) } catch (_: Exception) { null }
-                if (date != null) {
-                    val dayCandidates = candidates.filter { it.wakeDate == date && it.end != null && it.start < it.end }
-                    if (dayCandidates.size == 1) {
-                        val single = dayCandidates.first()
-                        validSegments.add(single.start to single.end!!)
-                    }
-                }
-            }
-        }
-
-        if (validSegments.isEmpty()) return null
-
-        val (startH, startM) = circularAverageMinute(validSegments.map { it.first }, zone)
-        val (endH, endM) = circularAverageMinute(validSegments.map { it.second }, zone)
-        val avgDuration = validSegments.map { (it.second - it.first) / 60000L }.average().toLong()
+        val (startH, startM) = circularAverageMinute(validSamples.map { it.startMs }, zone)
+        val (endH, endM) = circularAverageMinute(validSamples.map { it.endMs }, zone)
+        val avgDuration = validSamples.map { (it.endMs - it.startMs) / 60000L }.average().toLong()
 
         return EstimatedBedtimeWindow(
-            validCount = validSegments.size,
+            validCount = validSamples.size,
             avgStartHour = startH,
             avgStartMinute = startM,
             avgEndHour = endH,
@@ -172,39 +245,25 @@ internal object SleepSummaryPolicy {
         candidates: List<NightSegment> = emptyList(),
         zone: ZoneId = ZoneId.systemDefault()
     ): WeeklySleepProfile? {
-        val globalWindow = estimateBedtimeWindow(confirmations, candidates, zone) ?: return null
+        val validSamples = collectValidSleepSamples(confirmations, candidates, zone)
+        if (validSamples.isEmpty()) return null
 
-        val allDates = (confirmations.keys + candidates.map { it.wakeDate.toString() }).distinct()
+        val (globalStartH, globalStartM) = circularAverageMinute(validSamples.map { it.startMs }, zone)
+        val (globalEndH, globalEndM) = circularAverageMinute(validSamples.map { it.endMs }, zone)
+        val globalAvgDuration = validSamples.map { (it.endMs - it.startMs) / 60000L }.average().toLong()
+        val globalWindow = EstimatedBedtimeWindow(
+            validCount = validSamples.size,
+            avgStartHour = globalStartH,
+            avgStartMinute = globalStartM,
+            avgEndHour = globalEndH,
+            avgEndMinute = globalEndM,
+            avgDurationMinutes = globalAvgDuration
+        )
+
         val segmentsByWakeDay = mutableMapOf<DayOfWeek, MutableList<Pair<Long, Long>>>()
-
-        for (dateStr in allDates) {
-            val conf = confirmations[dateStr]
-            var segment: Pair<Long, Long>? = null
-            var targetWakeDate: LocalDate? = null
-
-            if (conf != null) {
-                if (conf.choice == "SLEEP" && conf.startMs != null && conf.endMs != null && conf.startMs < conf.endMs) {
-                    segment = conf.startMs to conf.endMs
-                    targetWakeDate = try { LocalDate.parse(dateStr) } catch (_: Exception) {
-                        Instant.ofEpochMilli(conf.endMs).atZone(zone).toLocalDate()
-                    }
-                }
-            } else {
-                val date = try { LocalDate.parse(dateStr) } catch (_: Exception) { null }
-                if (date != null) {
-                    val dayCandidates = candidates.filter { it.wakeDate == date && it.end != null && it.start < it.end }
-                    if (dayCandidates.size == 1) {
-                        val single = dayCandidates.first()
-                        segment = single.start to single.end!!
-                        targetWakeDate = date
-                    }
-                }
-            }
-
-            if (segment != null && targetWakeDate != null) {
-                val dow = targetWakeDate.dayOfWeek
-                segmentsByWakeDay.getOrPut(dow) { mutableListOf() }.add(segment)
-            }
+        for (sample in validSamples) {
+            segmentsByWakeDay.getOrPut(sample.wakeDate.dayOfWeek) { mutableListOf() }
+                .add(sample.startMs to sample.endMs)
         }
 
         val dayProfiles = mutableMapOf<DayOfWeek, DayOfWeekSleepProfile>()

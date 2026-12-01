@@ -16,8 +16,57 @@ import android.widget.Toast
  */
 class GrayscaleOverlayController private constructor(private val context: Context) {
     private val resolver = context.contentResolver
-    private var isGrayscaleActive = false
-    private var isManualForced = false
+    private val statePrefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    @Volatile private var isGrayscaleActive = false
+    @Volatile private var isManualForced = false
+    @Volatile private var isWarmFilter = false
+    @Volatile private var enabledAtWallMs: Long = 0L
+
+    /** Invoked on the calling thread when the user explicitly turns off grayscale/blue-light mode. */
+    @Volatile var onManualDisabledListener: (() -> Unit)? = null
+
+    /** Invoked when ambient room light (> 40 lux) automatically restores full color. */
+    @Volatile var onAmbientAutoRecoveredListener: (() -> Unit)? = null
+
+    init {
+        restoreOwnershipStateIfProcessRestarted()
+    }
+
+    private fun restoreOwnershipStateIfProcessRestarted() {
+        val owned = statePrefs.getBoolean(KEY_ITV_OWNED_ACTIVE, false)
+        if (!owned) return
+        val systemEnabled = try {
+            Settings.Secure.getInt(resolver, SETTING_DALTONIZER_ENABLED, 0) == 1
+        } catch (_: Exception) {
+            false
+        }
+        if (systemEnabled) {
+            isGrayscaleActive = true
+            isManualForced = statePrefs.getBoolean(KEY_MANUAL_FORCED, false)
+            isWarmFilter = statePrefs.getBoolean(KEY_IS_WARM_FILTER, false)
+            enabledAtWallMs = statePrefs.getLong(KEY_ENABLED_AT_WALL_MS, 0L)
+        } else {
+            clearPersistedOwnership()
+        }
+    }
+
+    private fun persistOwnership(warm: Boolean, manual: Boolean, enabledAt: Long) {
+        statePrefs.edit()
+            .putBoolean(KEY_ITV_OWNED_ACTIVE, true)
+            .putBoolean(KEY_IS_WARM_FILTER, warm)
+            .putBoolean(KEY_MANUAL_FORCED, manual)
+            .putLong(KEY_ENABLED_AT_WALL_MS, enabledAt)
+            .apply()
+    }
+
+    private fun clearPersistedOwnership() {
+        statePrefs.edit()
+            .putBoolean(KEY_ITV_OWNED_ACTIVE, false)
+            .putBoolean(KEY_IS_WARM_FILTER, false)
+            .putBoolean(KEY_MANUAL_FORCED, false)
+            .putLong(KEY_ENABLED_AT_WALL_MS, 0L)
+            .apply()
+    }
 
     fun isActive(): Boolean = isGrayscaleActive
     fun isManual(): Boolean = isManualForced
@@ -27,7 +76,11 @@ class GrayscaleOverlayController private constructor(private val context: Contex
      * @param forceManual If true, stays in grayscale even if the room is bright,
      *                    and only releases when manually canceled.
      */
-    fun enableGrayscale(forceManual: Boolean = false, onComplete: (() -> Unit)? = null): Boolean {
+    fun enableGrayscale(
+        forceManual: Boolean = false,
+        snoozeNote: String? = null,
+        onComplete: (() -> Unit)? = null,
+    ): Boolean {
         isManualForced = forceManual
 
         if (!hasPermission(context)) {
@@ -49,9 +102,13 @@ class GrayscaleOverlayController private constructor(private val context: Contex
                 SETTING_DALTONIZER_ENABLED,
                 1
             )
+            val nowWall = System.currentTimeMillis()
             isGrayscaleActive = true
+            isWarmFilter = false
+            enabledAtWallMs = nowWall
+            persistOwnership(warm = false, manual = forceManual, enabledAt = nowWall)
             Log.d("GrayscaleController", "Grayscale enabled successfully (forceManual=$forceManual)")
-            showNotification(isAmber = false)
+            showNotification(isAmber = false, snoozeNote = snoozeNote)
             onComplete?.invoke()
             true
         } catch (e: SecurityException) {
@@ -66,7 +123,10 @@ class GrayscaleOverlayController private constructor(private val context: Contex
      * Enables hardware warm color (blue light reduction / amber simulation).
      * Uses deuteranomaly simulation or overlay matrix where available.
      */
-    fun enableWarmFilter(onComplete: (() -> Unit)? = null): Boolean {
+    fun enableWarmFilter(
+        snoozeNote: String? = null,
+        onComplete: (() -> Unit)? = null,
+    ): Boolean {
         isManualForced = true
 
         if (!hasPermission(context)) {
@@ -88,9 +148,13 @@ class GrayscaleOverlayController private constructor(private val context: Contex
                 SETTING_DALTONIZER_ENABLED,
                 1
             )
+            val nowWall = System.currentTimeMillis()
             isGrayscaleActive = true
+            isWarmFilter = true
+            enabledAtWallMs = nowWall
+            persistOwnership(warm = true, manual = true, enabledAt = nowWall)
             Log.d("GrayscaleController", "Warm blue-light filter enabled successfully")
-            showNotification(isAmber = true)
+            showNotification(isAmber = true, snoozeNote = snoozeNote)
             onComplete?.invoke()
             true
         } catch (e: SecurityException) {
@@ -101,9 +165,18 @@ class GrayscaleOverlayController private constructor(private val context: Contex
 
     /**
      * Disables monochrome/grayscale mode and restores normal full color display.
+     * @param manualByUser True when triggered explicitly by the user (notification action button
+     *                     or system settings), false for ambient-light recovery or internal reset.
      */
-    fun disableGrayscale(onComplete: (() -> Unit)? = null): Boolean {
+    fun disableGrayscale(
+        manualByUser: Boolean = false,
+        onComplete: (() -> Unit)? = null,
+    ): Boolean {
+        val wasActive = isGrayscaleActive
         isManualForced = false
+        isWarmFilter = false
+        enabledAtWallMs = 0L
+        clearPersistedOwnership()
         cancelNotification()
         return try {
             Settings.Secure.putInt(
@@ -112,7 +185,10 @@ class GrayscaleOverlayController private constructor(private val context: Contex
                 0
             )
             isGrayscaleActive = false
-            Log.d("GrayscaleController", "Grayscale disabled successfully, color restored")
+            Log.d("GrayscaleController", "Grayscale disabled successfully, color restored (manualByUser=$manualByUser)")
+            if (manualByUser && wasActive) {
+                onManualDisabledListener?.invoke()
+            }
             onComplete?.invoke()
             true
         } catch (e: SecurityException) {
@@ -122,13 +198,69 @@ class GrayscaleOverlayController private constructor(private val context: Contex
     }
 
     /**
+     * Automatically restores normal display color when the user wakes up after a completed
+     * sleep cycle (>= 3h), ONLY if ITV itself turned on the bedtime screen filter (grayscale or
+     * warm blue-light filter). Never modifies user-configured accessibility color settings.
+     */
+    fun autoRestoreAfterSleepIfOwned(): Boolean {
+        if (!isGrayscaleActive) return false
+        return disableGrayscale(manualByUser = false)
+    }
+
+    /**
+     * Fallback morning cleanup when the app process restarted overnight and wall-clock screen-off
+     * tracking was lost: if ITV enabled the screen filter >= 3h ago and it is now daytime (05:00..18:59),
+     * automatically restore normal color on unlock. O(1) volatile check when inactive.
+     */
+    fun autoRestoreIfStaleMorning(
+        nowWallMs: Long,
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault()
+    ): Boolean {
+        if (!isGrayscaleActive) return false
+        val startedAt = enabledAtWallMs
+        if (startedAt <= 0L) return false
+        if (!shouldAutoRestoreStaleFilter(startedAt, nowWallMs, zone)) return false
+        return disableGrayscale(manualByUser = false)
+    }
+
+    /**
+     * Lightweight check for external disable (e.g., user turned off color correction in
+     * Android Quick Settings / Accessibility settings instead of our notification button).
+     * Only reads Settings.Secure when [isGrayscaleActive] is true.
+     */
+    fun syncSystemStateIfExternallyDisabled(): Boolean {
+        if (!isGrayscaleActive) return false
+        val enabled = try {
+            Settings.Secure.getInt(resolver, SETTING_DALTONIZER_ENABLED, 0)
+        } catch (_: Exception) {
+            return false
+        }
+        if (enabled == 0) {
+            isGrayscaleActive = false
+            isManualForced = false
+            isWarmFilter = false
+            enabledAtWallMs = 0L
+            clearPersistedOwnership()
+            cancelNotification()
+            Log.d("GrayscaleController", "Detected external system disable of screen filter")
+            onManualDisabledListener?.invoke()
+            return true
+        }
+        return false
+    }
+
+    fun notifyAmbientRecovered() {
+        onAmbientAutoRecoveredListener?.invoke()
+    }
+
+    /**
      * Restores color (alias for disableGrayscale).
      */
     fun restoreColor(onComplete: (() -> Unit)? = null) {
-        disableGrayscale(onComplete)
+        disableGrayscale(manualByUser = false, onComplete = onComplete)
     }
 
-    private fun showNotification(isAmber: Boolean) {
+    private fun showNotification(isAmber: Boolean, snoozeNote: String? = null) {
         val nm = context.getSystemService(android.app.NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = android.app.NotificationChannel(
@@ -155,6 +287,7 @@ class GrayscaleOverlayController private constructor(private val context: Contex
         )
 
         val title = if (isAmber) "야간 블루라이트 차단 모드 켜짐" else "수면 흑백 모드 켜짐"
+        val bodyText = snoozeNote ?: "아래 [원래 색상으로 복원] 버튼을 누르면 원래 색상으로 돌아갑니다."
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             android.app.Notification.Builder(context, NOTIFICATION_CHANNEL_ID)
         } else {
@@ -162,13 +295,13 @@ class GrayscaleOverlayController private constructor(private val context: Contex
             android.app.Notification.Builder(context)
         }
 
+        // Do NOT bind setContentIntent or setDeleteIntent to stopPendingIntent:
+        // prevents accidental swipe-dismiss or stray tap from disabling bedtime screen protection.
         val notification = builder
             .setSmallIcon(com.example.itv.R.drawable.ic_coaching_notification)
             .setContentTitle(title)
-            .setContentText("알림을 탭하거나 아래 [원래 색상으로 복원]을 누르면 즉시 해제됩니다.")
+            .setContentText(bodyText)
             .setOngoing(true)
-            .setContentIntent(stopPendingIntent)
-            .setDeleteIntent(stopPendingIntent)
             .addAction(
                 android.app.Notification.Action.Builder(
                     null,
@@ -193,12 +326,38 @@ class GrayscaleOverlayController private constructor(private val context: Contex
     }
 
     companion object {
+        private const val PREF_NAME = "itv_screen_filter_state_v1"
+        private const val KEY_ITV_OWNED_ACTIVE = "itv_owned_active"
+        private const val KEY_IS_WARM_FILTER = "itv_owned_warm_filter"
+        private const val KEY_MANUAL_FORCED = "itv_owned_manual_forced"
+        private const val KEY_ENABLED_AT_WALL_MS = "itv_owned_enabled_at_ms"
+
+        const val STALE_AUTO_RESTORE_ELAPSED_MS: Long = 3L * 60 * 60 * 1000L
+
         const val ACTION_STOP_GRAYSCALE = "com.example.itv.ACTION_STOP_GRAYSCALE"
         const val NOTIFICATION_CHANNEL_ID = "itv_screen_filter_channel"
         const val NOTIFICATION_ID = 7105
 
         const val SETTING_DALTONIZER = "accessibility_display_daltonizer"
         const val SETTING_DALTONIZER_ENABLED = "accessibility_display_daltonizer_enabled"
+
+        /**
+         * Pure helper deciding whether an ITV-owned bedtime screen filter should auto-restore
+         * on morning/daytime unlock after an overnight process restart (where screen-off timer
+         * was lost): requires >= 3h elapsed AND current local hour in 05:00..18:59 (or >= 8h elapsed).
+         */
+        fun shouldAutoRestoreStaleFilter(
+            enabledAtWallMs: Long,
+            nowWallMs: Long,
+            zone: java.time.ZoneId = java.time.ZoneId.systemDefault()
+        ): Boolean {
+            if (enabledAtWallMs <= 0L) return false
+            val elapsedMs = nowWallMs - enabledAtWallMs
+            if (elapsedMs < STALE_AUTO_RESTORE_ELAPSED_MS) return false
+            if (elapsedMs >= 8L * 60 * 60 * 1000L) return true
+            val hour = java.time.Instant.ofEpochMilli(nowWallMs).atZone(zone).hour
+            return hour in 5..18
+        }
 
         @Volatile
         private var instance: GrayscaleOverlayController? = null

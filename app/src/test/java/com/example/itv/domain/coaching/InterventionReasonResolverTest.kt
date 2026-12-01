@@ -5,6 +5,7 @@ import com.example.itv.infrastructure.observation.AmbientSnapshot
 import com.example.itv.infrastructure.observation.BedtimePhase
 import com.example.itv.infrastructure.observation.SessionAppCategory
 import com.example.itv.infrastructure.observation.UserEnvironmentState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalTime
@@ -627,5 +628,157 @@ class InterventionReasonResolverTest {
 
         assertTrue("Expected pitch-dark room #1, got $reasons", reasons[0].contains("어두운 곳에서 밝은 화면"))
         assertTrue("Expected avg excess #2, got $reasons", reasons[1].contains("평소 평균(6분)보다 6분"))
+    }
+
+    @Test
+    fun recommendedBedtimeThreeZonesResolveReasonsAndBadgesCleanly() {
+        val baseAmbient = AmbientSnapshot(
+            lux = 3f,
+            proximityDistanceCm = 5f,
+            proximityMaxRangeCm = 5f,
+            isNear = false,
+            isOccluded = false,
+            screenBrightness = 40,
+            nightModeActive = true,
+            stateLabel = "취침 시간대",
+            explanation = "test",
+            recommendedBedtimeStartHour = 23,
+            recommendedBedtimeStartMinute = 0,
+            recommendedBedtimeEndHour = 0,
+            recommendedBedtimeEndMinute = 0,
+            bedtimePhase = BedtimePhase.PAST_BEDTIME,
+            userEnvironmentState = UserEnvironmentState.PRE_SLEEP_REST
+        )
+        val baseCtx = JevContext(
+            sessionId = "rec3z",
+            packageName = "com.google.android.youtube",
+            sessionMs = 600_000L,
+            continuousMs = 600_000L,
+            rawShortformMs = 600_000L,
+            returns10m = 0,
+            returnsObservedSeconds = 600,
+            bedtimePassedMinutes = 0,
+            observedAt = 0L,
+            ambientLux = 3f,
+            screenBrightness = 40,
+            recommendedBedtimeRangeMinutes = 60
+        )
+
+        // 1. 23:15 (권장 구간 초입 +15분 · 암실)
+        val earlyReasons = InterventionReasonResolver.resolveReasons(
+            isJev = true,
+            jevContext = baseCtx.copy(recommendedBedtimeDistanceMinutes = 15),
+            continuousUsedMs = 600_000L,
+            ambient = baseAmbient.copy(recommendedBedtimeDistanceMinutes = 15),
+            shortformAppName = "YouTube 쇼츠",
+            localTime = LocalTime.of(23, 15)
+        )
+        assertTrue("Expected in-window reason, got $earlyReasons", earlyReasons[0].contains("지금이 권장 취침 시간(23:00~00:00)"))
+        assertEquals("🌙 권장 취침·암실", InterventionBubbleFormatter.toBadge(earlyReasons[0]).text)
+
+        // 2. 23:45 (권장 구간 후반 +45분 · 마감 15분 전 · 조명 켜짐)
+        val nearEndReasons = InterventionReasonResolver.resolveReasons(
+            isJev = true,
+            jevContext = baseCtx.copy(recommendedBedtimeDistanceMinutes = 45, ambientLux = 120f),
+            continuousUsedMs = 600_000L,
+            ambient = baseAmbient.copy(
+                recommendedBedtimeDistanceMinutes = 45,
+                lux = 120f,
+                userEnvironmentState = UserEnvironmentState.NIGHT_ACTIVE
+            ),
+            shortformAppName = "YouTube 쇼츠",
+            localTime = LocalTime.of(23, 45)
+        )
+        assertTrue("Expected near-end reason, got $nearEndReasons", nearEndReasons[0].contains("마감까지 15분 남았어"))
+        assertTrue("Should not duplicate NIGHT_ACTIVE reason, got $nearEndReasons", nearEndReasons.none { it.contains("평소 자던 시간") })
+        assertEquals("🌙 권장 마감 15분 전", InterventionBubbleFormatter.toBadge(nearEndReasons[0]).text)
+
+        // 3. 00:10 (권장 마감 10분 초과 · 시작 기준 +70분 · 암실)
+        val pastEndReasons = InterventionReasonResolver.resolveReasons(
+            isJev = true,
+            jevContext = baseCtx.copy(recommendedBedtimeDistanceMinutes = 70, bedtimePassedMinutes = 10),
+            continuousUsedMs = 600_000L,
+            ambient = baseAmbient.copy(recommendedBedtimeDistanceMinutes = 70),
+            shortformAppName = "YouTube 쇼츠",
+            localTime = LocalTime.of(0, 10)
+        )
+        assertTrue("Expected deadline-passed reason, got $pastEndReasons", pastEndReasons[0].contains("마감보다 10분 지났"))
+        assertEquals("⏰ 마감 +10분·암실", InterventionBubbleFormatter.toBadge(pastEndReasons[0]).text)
+    }
+
+    @Test
+    fun shadow17lxIsExcludedFromDarkReasonsAndEvening2030IsNotDaytime() {
+        // 1. 17 lx 그림자 상태에서는 어두운 환경 사유가 나오지 않아야 함
+        val shadowAmbient = AmbientSnapshot(
+            lux = 17f,
+            proximityDistanceCm = 5f,
+            proximityMaxRangeCm = 5f,
+            isNear = false,
+            isOccluded = false,
+            screenBrightness = 120,
+            nightModeActive = false,
+            stateLabel = "그림자 제외",
+            explanation = "test",
+            bedtimePhase = BedtimePhase.ACTIVE_HOURS,
+            userEnvironmentState = UserEnvironmentState.INDOOR_ACTIVE,
+            isLikelyShadowInLitRoom = true,
+            isEffectiveDarkRoom = false
+        )
+        val shadowReasons = InterventionReasonResolver.resolveReasons(
+            isJev = true,
+            jevContext = JevContext(
+                sessionId = "shadow17",
+                packageName = "com.google.android.youtube",
+                sessionMs = 600_000L,
+                continuousMs = 600_000L,
+                rawShortformMs = 600_000L,
+                returns10m = 0,
+                returnsObservedSeconds = 600,
+                bedtimePassedMinutes = null,
+                observedAt = 0L,
+                ambientLux = 17f,
+                screenBrightness = 120,
+                isLikelyShadowInLitRoom = true,
+                isEffectiveDarkRoom = false
+            ),
+            continuousUsedMs = 600_000L,
+            ambient = shadowAmbient,
+            shortformAppName = "YouTube 쇼츠",
+            localTime = LocalTime.of(15, 0)
+        )
+        assertTrue("17 lx shadow must not produce dark reason, got $shadowReasons", shadowReasons.none { it.contains("어두운") || it.contains("암실") })
+
+        // 2. 20:30 저녁 실질 암실 + 밝기 85(>75)는 '낮 시간인데'가 아니라 어두운 실내 밝은 화면으로 인식되어야 함
+        val eveningDarkAmbient = shadowAmbient.copy(
+            lux = 4f,
+            screenBrightness = 85,
+            userEnvironmentState = UserEnvironmentState.INDOOR_DARK_ACTIVE,
+            isLikelyShadowInLitRoom = false,
+            isEffectiveDarkRoom = true
+        )
+        val eveningReasons = InterventionReasonResolver.resolveReasons(
+            isJev = true,
+            jevContext = JevContext(
+                sessionId = "eve2030",
+                packageName = "com.google.android.youtube",
+                sessionMs = 600_000L,
+                continuousMs = 600_000L,
+                rawShortformMs = 600_000L,
+                returns10m = 0,
+                returnsObservedSeconds = 600,
+                bedtimePassedMinutes = null,
+                observedAt = 0L,
+                ambientLux = 4f,
+                screenBrightness = 85,
+                isLikelyShadowInLitRoom = false,
+                isEffectiveDarkRoom = true
+            ),
+            continuousUsedMs = 600_000L,
+            ambient = eveningDarkAmbient,
+            shortformAppName = "YouTube 쇼츠",
+            localTime = LocalTime.of(20, 30)
+        )
+        assertTrue("20:30 must not say 낮 시간인데, got $eveningReasons", eveningReasons.none { it.contains("낮 시간") })
+        assertTrue("Brightness 85 (>75) in dark room should mention 밝은 화면, got $eveningReasons", eveningReasons.any { it.contains("밝은 화면") })
     }
 }

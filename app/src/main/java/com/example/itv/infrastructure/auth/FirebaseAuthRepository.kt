@@ -318,6 +318,11 @@ class FirebaseAuthRepository(
                     else -> {}
                 }
             }
+            if (auth.currentUser != null && auth.currentUser?.isAnonymous == false) {
+                withTimeoutOrNull(2_000L) {
+                    runCatching { com.example.itv.infrastructure.social.FriendStreakRepository.clearMyActivityPresence() }
+                }
+            }
             if (auth.currentUser != null) {
                 runCatching { auth.signOut() }
             }

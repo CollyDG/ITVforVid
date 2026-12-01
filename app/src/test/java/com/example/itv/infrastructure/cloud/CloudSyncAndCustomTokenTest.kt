@@ -113,6 +113,8 @@ class CloudSyncAndCustomTokenTest {
             bestStreak = 5,
             protectedDates = setOf(d1),
             claimedChestKeys = setOf("2026-11:BRONZE"),
+            claimedStreakMilestones = setOf(3),
+            rewardedStampDates = setOf(d1),
             recentDayTiers = mapOf(d1 to com.example.itv.domain.records.DailyHealthTier.GOLD),
             lastAutoProtectedDate = d1,
             lastAutoProtectionSource = com.example.itv.domain.reward.StreakProtectionSource.SHIELD
@@ -122,6 +124,8 @@ class CloudSyncAndCustomTokenTest {
             bestStreak = 14,
             protectedDates = setOf(d2),
             claimedChestKeys = setOf("2026-11:SILVER"),
+            claimedStreakMilestones = setOf(3, 7, 14),
+            rewardedStampDates = setOf(d2),
             recentDayTiers = mapOf(d2 to com.example.itv.domain.records.DailyHealthTier.SILVER),
             lastAutoProtectedDate = d2,
             lastAutoProtectionSource = com.example.itv.domain.reward.StreakProtectionSource.POINTS
@@ -139,6 +143,8 @@ class CloudSyncAndCustomTokenTest {
         assertEquals(14, fresh.bestStreak)
         assertEquals(setOf(d2), fresh.protectedDates)
         assertEquals(setOf("2026-11:SILVER"), fresh.claimedChestKeys)
+        assertEquals(setOf(3, 7, 14), fresh.claimedStreakMilestones)
+        assertEquals(setOf(d2), fresh.rewardedStampDates)
         assertEquals(d2, fresh.lastAutoProtectedDate)
         assertEquals(com.example.itv.domain.reward.StreakProtectionSource.POINTS, fresh.lastAutoProtectionSource)
 
@@ -152,6 +158,8 @@ class CloudSyncAndCustomTokenTest {
         assertEquals(14, merged.bestStreak)
         assertEquals(setOf(d1, d2), merged.protectedDates)
         assertEquals(setOf("2026-11:BRONZE", "2026-11:SILVER"), merged.claimedChestKeys)
+        assertEquals(setOf(3, 7, 14), merged.claimedStreakMilestones)
+        assertEquals(setOf(d1, d2), merged.rewardedStampDates)
         assertEquals(2, merged.recentDayTiers.size)
         assertEquals(d2, merged.lastAutoProtectedDate)
     }

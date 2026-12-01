@@ -44,24 +44,32 @@ object InterventionReasonResolver {
         val shortformSwipeCountDeltaPct = (-(adj?.shortformSwipeCountDelta ?: 0.0)).coerceAtLeast(0.0) * 100.0
         val fatigueDeltaPct = (-(adj?.fatigueDelta ?: 0.0)).coerceAtLeast(0.0) * 100.0
 
-        val darkCap = ContextualPreInterventionPolicy.DARK_LUX_THRESHOLD
-        val fullDark = ContextualPreInterventionPolicy.FULL_DARK_LUX_THRESHOLD
-        val isDarkAmbient = ambient != null && !ambient.isOccluded && ambient.lux != null && ambient.lux <= darkCap
-        val darknessLevel = if (ambient != null && !ambient.isOccluded && ambient.lux != null) {
-            when {
-                ambient.lux <= fullDark -> 1.0
-                ambient.lux <= darkCap -> ((darkCap - ambient.lux) / (darkCap - fullDark)).toDouble().coerceIn(0.0, 1.0)
-                else -> 0.0
-            }
+        val darknessLevel = if (ambient != null) {
+            ContextualPreInterventionPolicy.computeUnifiedDarknessLevel(
+                ambientLux = ambient.lux,
+                isOccluded = ambient.isOccluded,
+                isLikelyShadow = ambient.isLikelyShadowInLitRoom,
+                isEffectiveDark = ambient.effectiveDarkRoom
+            )
+        } else if (jevContext != null) {
+            ContextualPreInterventionPolicy.computeUnifiedDarknessLevel(
+                ambientLux = jevContext.ambientLux,
+                isOccluded = jevContext.isNearOrOccluded,
+                isLikelyShadow = jevContext.isLikelyShadowInLitRoom,
+                isEffectiveDark = jevContext.isEffectiveDarkRoom
+            )
         } else 0.0
-        val isBrightScreen = (ambient?.screenBrightness ?: jevContext?.screenBrightness ?: 0) > 100
+        val isDarkAmbient = darknessLevel > 0.0
+        val isBrightScreen = ContextualPreInterventionPolicy.isBrightScreenInDark(
+            ambient?.screenBrightness ?: jevContext?.screenBrightness
+        )
 
         val effectiveContinuousMs = jevContext?.continuousMs?.takeIf { it > 0L } ?: continuousUsedMs
         val isBedtimeWindow = if (ambient != null) {
             when (ambient.bedtimePhase) {
                 BedtimePhase.PAST_BEDTIME -> true
                 BedtimePhase.APPROACHING -> {
-                    // 취침 전 접근 구간: 반드시 암실(lux <= 20)이고 30초 이상 연속 사용한 경우에만 취침 개입 맥락 인정
+                    // 취침 전 접근 구간: 반드시 실질 암실(그림자 제외)이고 30초 이상 연속 사용한 경우에만 취침 개입 맥락 인정
                     isDarkAmbient && effectiveContinuousMs >= 30_000L
                 }
                 BedtimePhase.ACTIVE_HOURS -> false
@@ -74,16 +82,97 @@ object InterventionReasonResolver {
             localTime.hour >= 23 || localTime.hour in 0..4
         }
 
-        val bedtimeDistance = jevContext?.bedtimeDistanceMinutes ?: ambient?.bedtimeDistanceMinutes
-        val bedtimePassed = jevContext?.bedtimePassedMinutes
-            ?: ambient?.bedtimeDistanceMinutes?.takeIf { it >= 0 }
+        val recDist = jevContext?.recommendedBedtimeDistanceMinutes ?: ambient?.recommendedBedtimeDistanceMinutes
+        val recRangeWidth = (
+            if (jevContext?.recommendedBedtimeDistanceMinutes != null) {
+                jevContext.recommendedBedtimeRangeMinutes
+            } else {
+                ambient?.recommendedBedtimeRangeMinutes
+            } ?: 60
+        ).coerceIn(30, 120)
+        val recWindowLabel = ambient?.recommendedBedtimeWindowLabel
+        val bedtimeDistance = recDist ?: jevContext?.bedtimeDistanceMinutes ?: ambient?.bedtimeDistanceMinutes
+        val bedtimePassed = if (recDist == null) {
+            jevContext?.bedtimePassedMinutes
+                ?: ambient?.bedtimeDistanceMinutes?.takeIf { it >= 0 }
+        } else null
         val preBedtimeMin = bedtimeDistance?.takeIf { it in -180..-1 }?.let { -it }
         var includedDarkInBedtime = false
+        var includedBedtimeReason = false
 
         // ---------------------------------------------------------------------
-        // 1. 취침 시각 초과 + 암실 (최고 보호 가중치: bedtimeDeltaPct * 2.0 + 지연 가중)
+        // 1. 취침 시간대(권장 3구간 우선 · 추정/수동 폴백) + 암실
         // ---------------------------------------------------------------------
-        if (isBedtimeWindow && bedtimePassed != null) {
+        val maxPostBedtimeMin = com.example.itv.domain.sleep.SleepWakeCyclePolicy.MAX_POST_BEDTIME_MINUTES
+        if (isBedtimeWindow && recDist != null && recDist in 0..maxPostBedtimeMin) {
+            includedBedtimeReason = true
+            val win = recWindowLabel?.let { "($it)" } ?: ""
+            if (recDist < recRangeWidth) {
+                // 권장 취침 구간 진행 중 (예: 23:00~00:00)
+                val remainToEnd = (recRangeWidth - recDist).coerceAtLeast(1)
+                val nearEndThreshold = (recRangeWidth / 2).coerceAtMost(20)
+                val isNearEnd = remainToEnd <= nearEndThreshold
+                val progress = (recDist.toDouble() / recRangeWidth.toDouble()).coerceIn(0.0, 1.0)
+                if (isDarkAmbient) {
+                    includedDarkInBedtime = true
+                    val score = 104.0 + progress * 8.0 + bedtimeDeltaPct * 2.0 + darknessLevel * 10.0
+                    val msg = if (isNearEnd) {
+                        "권장 취침${win} 마감 ${remainToEnd}분 전, 어두운 곳에서 보고 있어!"
+                    } else {
+                        "지금이 권장 취침 시간${win}인데 어두운 곳에서 보고 있어!"
+                    }
+                    candidates.add(ScoredReason(score, msg))
+                } else {
+                    val score = 96.0 + progress * 8.0 + bedtimeDeltaPct * 1.6
+                    val msg = if (isNearEnd) {
+                        "권장 취침${win} 마감까지 ${remainToEnd}분 남았어!"
+                    } else {
+                        "지금이 딱 권장 취침 시간${win}이야!"
+                    }
+                    candidates.add(ScoredReason(score, msg))
+                }
+            } else {
+                // 권장 취침 마감 초과 (예: 00:00 이후)
+                val pastEnd = recDist - recRangeWidth
+                if (pastEnd > 0) {
+                    if (isDarkAmbient) {
+                        includedDarkInBedtime = true
+                        val score = 115.0 + bedtimeDeltaPct * 2.0 + darknessLevel * 10.0 +
+                            (pastEnd.coerceAtMost(60) * 0.25)
+                        candidates.add(
+                            ScoredReason(
+                                score,
+                                "권장 취침${win} 마감보다 ${pastEnd}분 지났고, 어두운 곳에서 보고 있어!"
+                            )
+                        )
+                    } else {
+                        val score = 105.0 + bedtimeDeltaPct * 1.8 +
+                            (pastEnd.coerceAtMost(60) * 0.35)
+                        candidates.add(
+                            ScoredReason(
+                                score,
+                                "권장 취침${win} 마감보다 ${pastEnd}분이나 지났어!"
+                            )
+                        )
+                    }
+                } else {
+                    if (isDarkAmbient) {
+                        includedDarkInBedtime = true
+                        val score = 112.0 + bedtimeDeltaPct * 2.0 + darknessLevel * 10.0
+                        candidates.add(
+                            ScoredReason(
+                                score,
+                                "권장 취침${win} 마감이 됐는데 어두운 방에서 보고 있어!"
+                            )
+                        )
+                    } else {
+                        val score = 102.0 + bedtimeDeltaPct * 1.6
+                        candidates.add(ScoredReason(score, "지금이 권장 취침${win} 마감 시각이야!"))
+                    }
+                }
+            }
+        } else if (isBedtimeWindow && bedtimePassed != null) {
+            includedBedtimeReason = true
             if (bedtimePassed > 0) {
                 if (isDarkAmbient) {
                     includedDarkInBedtime = true
@@ -135,7 +224,7 @@ object InterventionReasonResolver {
         // 2. 취침 전 암실 / 일반 암실 사용 (취침 전·암실 보호 가중치 강화)
         // ---------------------------------------------------------------------
         if (ambient != null && !includedDarkInBedtime) {
-            val isDaytime = !isBedtimeWindow && localTime.hour in 6..20
+            val isDaytime = !isBedtimeWindow && !ContextualPreInterventionPolicy.isEveningOrNightHour(localTime.hour)
             val hasBedtimeDarkPenalty = bedtimeDeltaPct >= 5.0
             val preBedtimeDarkScore = 98.0 + bedtimeDeltaPct * 2.2 + darknessLevel * 12.0 +
                 (if (isBrightScreen) 4.0 else 0.0)
@@ -177,12 +266,14 @@ object InterventionReasonResolver {
                         candidates.add(ScoredReason(preBedtimeDarkScore, text))
                     }
                     UserEnvironmentState.NIGHT_ACTIVE -> {
-                        candidates.add(
-                            ScoredReason(
-                                92.0 + bedtimeDeltaPct * 1.6,
-                                "평소 자던 시간보다 늦었어! 내일을 위해 슬슬 마무리하자!"
+                        if (!includedBedtimeReason) {
+                            candidates.add(
+                                ScoredReason(
+                                    92.0 + bedtimeDeltaPct * 1.6,
+                                    "평소 자던 시간보다 늦었어! 내일을 위해 슬슬 마무리하자!"
+                                )
                             )
-                        )
+                        }
                     }
                     UserEnvironmentState.INDOOR_DARK_ACTIVE -> {
                         candidates.add(
@@ -286,12 +377,12 @@ object InterventionReasonResolver {
         // ---------------------------------------------------------------------
         if (jevContext != null) {
             val hasLongformSwitchPenalty = (adj?.longformSwitchDelta ?: 0.0) <= -0.025 ||
-                jevContext.consecutiveLongformChainCount >= 3
+                jevContext.consecutiveLongformChainCount >= JevCandidatePolicy.LONGFORM_CHAIN_CANDIDATE_MIN
             val hasSwipeHeatPenalty = (adj?.swipeDelta ?: 0.0) <= -0.02 ||
                 jevContext.swipeOverheated ||
                 jevContext.fastSwipeStreak >= 3
-            val hasSwipeCountPenalty = (adj?.shortformSwipeCountDelta ?: 0.0) <= -0.025 ||
-                jevContext.shortformSwipeCount >= 25
+            val hasSwipeCountPenalty = (adj?.shortformSwipeCountDelta ?: 0.0) <= -0.05 ||
+                jevContext.shortformSwipeCount >= JevCandidatePolicy.SHORTFORM_SWIPE_CANDIDATE_MIN
 
             if (hasLongformSwitchPenalty && jevContext.consecutiveLongformChainCount >= 2) {
                 val chainScore = 62.0 + (longformSwitchDeltaPct * 2.4) +

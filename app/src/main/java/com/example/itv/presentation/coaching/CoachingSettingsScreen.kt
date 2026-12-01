@@ -94,7 +94,17 @@ fun CoachingSettingsScreen(
                 selectedType = settings.interventionType,
                 hasOverlayPermission = hasOverlayPermission,
                 isActuallyNotificationOnly = isActuallyNotificationOnly,
-                onSelectType = { store.updateInterventionType(it) },
+                onSelectType = {
+                    store.updateInterventionType(it)
+                    CoachingAutoStart.sync(context)
+                },
+                onTestNotificationCoaching = {
+                    CoachingMonitorService.triggerTest(
+                        context = context,
+                        customReasons = listOf("알림 코칭 테스트 · 상단 알림을 눌러 선택지를 확인해 보세요"),
+                        toneOverride = settings.tone
+                    )
+                },
                 onRequestOverlayPermission = {
                     val intent = Intent(
                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -121,12 +131,12 @@ fun CoachingSettingsScreen(
 
             HorizontalDivider(color = ItvLine.copy(alpha = 0.6f))
 
-            // 5. 추천 휴식 미션 목록 모아보기
+            // 4. 추천 휴식 미션 목록 모아보기
             RestMissionListSection()
 
             HorizontalDivider(color = ItvLine.copy(alpha = 0.6f))
 
-            // 6. 취침 개입 (취침 3분기 케어 On/Off)
+            // 5. 취침 개입 (취침 3분기 케어 On/Off)
             BedtimeCareSection(
                 enabled = settings.bedtimeCareEnabled,
                 settings = settings,
@@ -162,13 +172,34 @@ private fun BedtimeCareSection(
     val timeText = "$ampm ${hour12}시 ${String.format("%02d", displayMinute)}분"
     val isCustom = settings.customBedtimeHour != null
 
-    val diffMinutes = ambientSnapshot.bedtimeDistanceMinutes
+    val diffMinutes = ambientSnapshot.effectiveBedtimeDistanceMinutes
+    val isRecommended = ambientSnapshot.isUsingRecommendedBedtime
+    val recRange = ambientSnapshot.recommendedBedtimeRangeMinutes
+    val recLabel = ambientSnapshot.recommendedBedtimeWindowLabel?.let { "($it)" } ?: ""
+    val basisLabel = if (isRecommended) "권장 취침$recLabel" else "평소 취침 시각"
     val statusText = when {
+        ambientSnapshot.hasWokenUpFromSleep ->
+            "오늘 수면 완료 · 일상 활동 시간대 (개입 비대상)"
         diffMinutes == null -> "취침 시각 추정 중"
-        diffMinutes < -60 -> "취침까지 ${(-diffMinutes) / 60}시간 ${(-diffMinutes) % 60}분 남음 · 일상 활동 시간대 (개입 비대상)"
-        diffMinutes in -60..-1 -> "취침까지 ${-diffMinutes}분 남음 · 취침 준비 시간대 (암실 30분 사용 시 개입)"
-        diffMinutes == 0 -> "지금이 평소 취침 시각입니다"
-        else -> "평소 취침 시각보다 ${diffMinutes}분 지남 · 심야 수면 지연 케어 대상"
+        ambientSnapshot.bedtimePhase == com.example.itv.infrastructure.observation.BedtimePhase.ACTIVE_HOURS || diffMinutes < -60 -> {
+            val remain = (-diffMinutes).coerceAtLeast(0)
+            if (remain > 0) {
+                "$basisLabel 기준 ${remain / 60}시간 ${remain % 60}분 남음 · 일상 활동 시간대 (개입 비대상)"
+            } else {
+                "일상 활동 시간대 (개입 비대상)"
+            }
+        }
+        ambientSnapshot.bedtimePhase == com.example.itv.infrastructure.observation.BedtimePhase.APPROACHING ->
+            "$basisLabel 까지 ${-diffMinutes}분 남음 · 취침 준비 시간대 (암실 30분 사용 시 개입)"
+        isRecommended && diffMinutes in 0 until recRange ->
+            "$basisLabel 구간 진행 중 · 심야 수면 지연 케어 대상"
+        isRecommended && diffMinutes >= recRange -> {
+            val pastEnd = diffMinutes - recRange
+            if (pastEnd > 0) "$basisLabel 마감 후 ${pastEnd}분 경과 · 심야 수면 지연 케어 대상"
+            else "$basisLabel 마감 시각 · 심야 수면 지연 케어 대상"
+        }
+        diffMinutes == 0 -> "지금이 $basisLabel 입니다 · 심야 수면 지연 케어 대상"
+        else -> "$basisLabel 보다 ${diffMinutes}분 지남 · 심야 수면 지연 케어 대상"
     }
 
     if (showHelpDialog) {
@@ -677,7 +708,7 @@ private fun CoachingHeaderCard() {
                     color = ItvGreen
                 )
                 Text(
-                    text = "숏폼 과몰입 방지를 위한 개입 방식, 빈도와 강도, 캐릭터의 화면 크기와 말투를 자유롭게 조정할 수 있습니다.",
+                    text = "숏폼 과몰입 방지를 위한 개입 방식, 캐릭터 말투, 취침 케어를 설정할 수 있습니다. 개입 강도는 상황에 맞춰 자동으로 조절됩니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -692,6 +723,7 @@ private fun InterventionModeSection(
     hasOverlayPermission: Boolean,
     isActuallyNotificationOnly: Boolean,
     onSelectType: (InterventionType) -> Unit,
+    onTestNotificationCoaching: () -> Unit,
     onRequestOverlayPermission: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -729,10 +761,26 @@ private fun InterventionModeSection(
         // 알림만 받기 옵션 카드
         InterventionOptionCard(
             title = "알림만 받기 (푸시 알림)",
-            description = "화면을 가리지 않고 상단 알림창에 리마인드 푸시 메시지만 조용히 전송합니다.",
+            description = "화면을 가리지 않고 상단 알림창으로 코칭합니다. 알림을 누르면 앱에서 휴식하기·나중에·계속하기를 선택할 수 있습니다.",
             isSelected = selectedType == InterventionType.NOTIFICATION_ONLY,
             onClick = { onSelectType(InterventionType.NOTIFICATION_ONLY) }
         )
+
+        if (isActuallyNotificationOnly) {
+            OutlinedButton(
+                onClick = onTestNotificationCoaching,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, ItvGreen.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth().height(42.dp)
+            ) {
+                Text(
+                    text = "🔔 알림 코칭 미리 테스트하기",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ItvGreen
+                )
+            }
+        }
 
         // 오버레이 권한이 비활성화되어 있는 경우 안내 배너
         if (!hasOverlayPermission) {

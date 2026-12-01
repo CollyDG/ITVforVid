@@ -11,6 +11,7 @@ import android.widget.Toast
  */
 class AsmrStopReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != AsmrAudioPlayer.ACTION_STOP_ASMR) return
         val player = AsmrAudioPlayer.getInstance(context)
         if (player.isPlaying()) {
             player.stop()

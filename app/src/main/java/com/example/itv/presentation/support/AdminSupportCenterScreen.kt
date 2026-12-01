@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -67,8 +68,11 @@ import com.example.itv.domain.support.InquiryStatus
 import com.example.itv.domain.support.SupportInquiry
 import com.example.itv.domain.support.SupportReplyValidationResult
 import com.example.itv.domain.support.SupportReplyValidator
+import com.example.itv.domain.survey.SurveyStatus
 import com.example.itv.infrastructure.support.SupportFirestoreRepository
 import com.example.itv.infrastructure.support.SupportInquiryStore
+import com.example.itv.infrastructure.survey.AdminSurveyResponseItem
+import com.example.itv.infrastructure.survey.SurveyFirestoreRepository
 import com.example.itv.presentation.components.ItvCardSurface
 import com.example.itv.presentation.components.ItvGreen
 import com.example.itv.presentation.components.ItvInkBorder
@@ -85,6 +89,11 @@ import java.time.format.DateTimeFormatter
 
 private val AdminDateFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm")
+
+private enum class AdminSectionTab(val label: String) {
+    INQUIRIES("💬 1:1 문의"),
+    SURVEYS("📝 설문 결과"),
+}
 
 private val QuickReplyTemplates: List<Pair<String, String>> = listOf(
     "확인·감사" to "안녕하세요, ITV 팀입니다. 소중한 문의 감사드립니다.\n말씀해 주신 내용을 확인했으며 아래와 같이 안내드립니다.\n\n",
@@ -106,10 +115,17 @@ fun AdminSupportCenterScreen(
     val scope = rememberCoroutineScope()
     val isDark = LocalDarkTheme.current
 
+    var selectedSection by rememberSaveable { mutableStateOf(AdminSectionTab.INQUIRIES) }
+
     var tickets by remember { mutableStateOf<List<SupportInquiry>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    var surveyResponses by remember { mutableStateOf<List<AdminSurveyResponseItem>>(emptyList()) }
+    var surveyLoading by remember { mutableStateOf(false) }
+    var surveyLoadedOnce by remember { mutableStateOf(false) }
+    var surveyError by remember { mutableStateOf<String?>(null) }
 
     var selectedFilter by rememberSaveable { mutableStateOf(AdminInquiryFilter.PENDING) }
     var selectedCategory by rememberSaveable { mutableStateOf<InquiryCategory?>(null) }
@@ -118,7 +134,7 @@ fun AdminSupportCenterScreen(
     var pendingDeleteTicket by remember { mutableStateOf<SupportInquiry?>(null) }
     var busyTicketId by remember { mutableStateOf<String?>(null) }
 
-    fun reload() {
+    fun reloadInquiries() {
         scope.launch {
             isLoading = true
             loadError = null
@@ -134,8 +150,39 @@ fun AdminSupportCenterScreen(
         }
     }
 
+    fun reloadSurveys() {
+        scope.launch {
+            surveyLoading = true
+            surveyError = null
+            SurveyFirestoreRepository.fetchAllResponsesForAdmin()
+                .onSuccess { list ->
+                    surveyResponses = list
+                    surveyLoadedOnce = true
+                    surveyLoading = false
+                }
+                .onFailure { err ->
+                    surveyError = err.message ?: "설문 결과를 불러오지 못했습니다."
+                    surveyLoading = false
+                }
+        }
+    }
+
+    fun reload() {
+        if (selectedSection == AdminSectionTab.SURVEYS) {
+            reloadSurveys()
+        } else {
+            reloadInquiries()
+        }
+    }
+
     LaunchedEffect(Unit) {
-        reload()
+        reloadInquiries()
+    }
+
+    LaunchedEffect(selectedSection) {
+        if (selectedSection == AdminSectionTab.SURVEYS && !surveyLoadedOnce && !surveyLoading) {
+            reloadSurveys()
+        }
     }
 
     val pendingCount = remember(tickets) { tickets.count { it.status == InquiryStatus.RECEIVED } }
@@ -231,9 +278,10 @@ fun AdminSupportCenterScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = { reload() }, enabled = !isLoading) {
+                    val activeBusy = if (selectedSection == AdminSectionTab.SURVEYS) surveyLoading else isLoading
+                    TextButton(onClick = { reload() }, enabled = !activeBusy) {
                         Text(
-                            text = if (isLoading) "조회 중" else "새로고침",
+                            text = if (activeBusy) "조회 중" else "새로고침",
                             fontWeight = FontWeight.Bold,
                             color = ItvGreen,
                         )
@@ -249,192 +297,575 @@ fun AdminSupportCenterScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding()
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 1. Summary KPI strip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AdminKpiPill(
-                    label = "답변 대기",
-                    count = pendingCount,
-                    accent = if (isDark) Color(0xFFE5C878) else Color(0xFF8C6200),
-                    modifier = Modifier.weight(1f),
-                    onClick = { selectedFilter = AdminInquiryFilter.PENDING },
-                )
-                AdminKpiPill(
-                    label = "답변 완료",
-                    count = answeredCount,
-                    accent = ItvGreen,
-                    modifier = Modifier.weight(1f),
-                    onClick = { selectedFilter = AdminInquiryFilter.ANSWERED },
-                )
-                AdminKpiPill(
-                    label = "전체",
-                    count = tickets.size,
-                    accent = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    onClick = { selectedFilter = AdminInquiryFilter.ALL },
-                )
-            }
-
-            // 2. Status segmented tabs
-            AdminFilterTabBar(
-                selectedFilter = selectedFilter,
+            // Top section switcher: 1:1 문의 vs 설문 결과
+            AdminSectionTabBar(
+                selected = selectedSection,
+                pendingInquiries = pendingCount,
+                surveyCount = surveyResponses.count { it.status == SurveyStatus.SUBMITTED },
                 isDark = isDark,
-                onSelect = { selectedFilter = it },
+                onSelect = { selectedSection = it },
             )
 
-            // 3. Search & category chips
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                placeholder = {
-                    Text(
-                        text = "제목, 내용, 작성자, UID 검색",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        TextButton(onClick = { searchQuery = "" }) {
-                            Text("지우기", style = MaterialTheme.typography.labelMedium, color = ItvGreen)
-                        }
-                    }
-                },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = ItvCardSurface,
-                    unfocusedContainerColor = ItvCardSurface,
-                    focusedBorderColor = ItvGreen,
-                    unfocusedBorderColor = ItvInkBorder.copy(alpha = 0.45f),
-                ),
-            )
-
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item(key = "cat_all", contentType = "admin_cat") {
-                    AdminCategoryChip(
-                        label = "✨ 전체 유형",
-                        selected = selectedCategory == null,
-                        isDark = isDark,
-                        onClick = { selectedCategory = null },
-                    )
-                }
-                items(
-                    items = InquiryCategory.entries,
-                    key = { it.name },
-                    contentType = { "admin_cat" },
-                ) { cat ->
-                    AdminCategoryChip(
-                        label = "${cat.emoji} ${cat.label}",
-                        selected = selectedCategory == cat,
-                        isDark = isDark,
-                        onClick = { selectedCategory = cat },
-                    )
-                }
-            }
-
-            if (statusMessage != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isDark) Color(0xFF1D3A28) else Color(0xFFDCF0E2),
-                    border = BorderStroke(1.2.dp, ItvGreen.copy(alpha = 0.55f)),
+            if (selectedSection == AdminSectionTab.SURVEYS) {
+                AdminSurveyResultsContent(
+                    responses = surveyResponses,
+                    isLoading = surveyLoading,
+                    errorMessage = surveyError,
+                    isDark = isDark,
+                    onRetry = { reloadSurveys() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+            } else {
+                // Keep KPI, filter bar, search bar, category chips, and inquiry cards inside one
+                // scrollable LazyColumn so opening the IME keyboard scrolls headers out of the way
+                // instead of crushing the reply editor to 0 height.
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = statusMessage!!,
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isDark) Color(0xFFA8F7C0) else Color(0xFF134025),
-                        )
-                        TextButton(
-                            onClick = { statusMessage = null },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    // 1. Summary KPI strip
+                    item(key = "admin_kpi_strip", contentType = "admin_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("닫기", style = MaterialTheme.typography.labelSmall, color = ItvGreen)
-                        }
-                    }
-                }
-            }
-
-            when {
-                isLoading && tickets.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(color = ItvGreen)
-                            Text(
-                                text = "접수된 문의를 불러오는 중...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            AdminKpiPill(
+                                label = "답변 대기",
+                                count = pendingCount,
+                                accent = if (isDark) Color(0xFFE5C878) else Color(0xFF8C6200),
+                                modifier = Modifier.weight(1f),
+                                onClick = { selectedFilter = AdminInquiryFilter.PENDING },
+                            )
+                            AdminKpiPill(
+                                label = "답변 완료",
+                                count = answeredCount,
+                                accent = ItvGreen,
+                                modifier = Modifier.weight(1f),
+                                onClick = { selectedFilter = AdminInquiryFilter.ANSWERED },
+                            )
+                            AdminKpiPill(
+                                label = "전체",
+                                count = tickets.size,
+                                accent = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                onClick = { selectedFilter = AdminInquiryFilter.ALL },
                             )
                         }
                     }
-                }
 
-                loadError != null -> {
-                    val myUid = remember { SupportFirestoreRepository.currentFirebaseUid() ?: "(미로그인)" }
+                    // 2. Status segmented tabs
+                    item(key = "admin_filter_tabs", contentType = "admin_header") {
+                        AdminFilterTabBar(
+                            selectedFilter = selectedFilter,
+                            isDark = isDark,
+                            onSelect = { selectedFilter = it },
+                        )
+                    }
+
+                    // 3. Search box
+                    item(key = "admin_search_box", contentType = "admin_search") {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            placeholder = {
+                                Text(
+                                    text = "제목, 내용, 작성자, UID 검색",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    TextButton(onClick = { searchQuery = "" }) {
+                                        Text("지우기", style = MaterialTheme.typography.labelMedium, color = ItvGreen)
+                                    }
+                                }
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = ItvCardSurface,
+                                unfocusedContainerColor = ItvCardSurface,
+                                focusedBorderColor = ItvGreen,
+                                unfocusedBorderColor = ItvInkBorder.copy(alpha = 0.45f),
+                            ),
+                        )
+                    }
+
+                    // 4. Category filter chips
+                    item(key = "admin_category_chips", contentType = "admin_header") {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            item(key = "cat_all", contentType = "admin_cat") {
+                                AdminCategoryChip(
+                                    label = "✨ 전체 유형",
+                                    selected = selectedCategory == null,
+                                    isDark = isDark,
+                                    onClick = { selectedCategory = null },
+                                )
+                            }
+                            items(
+                                items = InquiryCategory.entries,
+                                key = { it.name },
+                                contentType = { "admin_cat" },
+                            ) { cat ->
+                                AdminCategoryChip(
+                                    label = "${cat.emoji} ${cat.label}",
+                                    selected = selectedCategory == cat,
+                                    isDark = isDark,
+                                    onClick = { selectedCategory = cat },
+                                )
+                            }
+                        }
+                    }
+
+                    if (statusMessage != null) {
+                        item(key = "admin_status_banner", contentType = "admin_banner") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isDark) Color(0xFF1D3A28) else Color(0xFFDCF0E2),
+                                border = BorderStroke(1.2.dp, ItvGreen.copy(alpha = 0.55f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = statusMessage!!,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isDark) Color(0xFFA8F7C0) else Color(0xFF134025),
+                                    )
+                                    TextButton(
+                                        onClick = { statusMessage = null },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    ) {
+                                        Text("닫기", style = MaterialTheme.typography.labelSmall, color = ItvGreen)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    when {
+                        isLoading && tickets.isEmpty() -> {
+                            item(key = "admin_loading", contentType = "admin_state") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        CircularProgressIndicator(color = ItvGreen)
+                                        Text(
+                                            text = "접수된 문의를 불러오는 중...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        loadError != null -> {
+                            item(key = "admin_error", contentType = "admin_state") {
+                                val myUid = remember { SupportFirestoreRepository.currentFirebaseUid() ?: "(미로그인)" }
+                                ItvTactileCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    shape = RoundedCornerShape(20.dp),
+                                    containerColor = ItvCardSurface,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = "관리자 권한 또는 Firestore 규칙 확인 필요",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        Text(
+                                            text = loadError ?: "",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = "1) firestore.rules 배포 확인\n2) Firebase Console › Firestore에 support_admins/$myUid 문서 등록 확인",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            lineHeight = 19.sp,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(onClick = {
+                                                copyToClipboard(context, "Firebase UID", myUid)
+                                                Toast.makeText(context, "UID를 복사했습니다.", Toast.LENGTH_SHORT).show()
+                                            }) {
+                                                Text("내 UID 복사", color = ItvGreen, fontWeight = FontWeight.Bold)
+                                            }
+                                            TextButton(onClick = { reload() }) {
+                                                Text("다시 시도", color = ItvGreen, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        filteredTickets.isEmpty() -> {
+                            item(key = "admin_empty", contentType = "admin_state") {
+                                ItvTactileCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    shape = RoundedCornerShape(20.dp),
+                                    containerColor = ItvCardSurface,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 28.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text("🎉", fontSize = 34.sp)
+                                        Text(
+                                            text = when (selectedFilter) {
+                                                AdminInquiryFilter.PENDING -> "답변 대기 중인 문의가 없어요"
+                                                AdminInquiryFilter.ANSWERED -> "답변 완료된 문의가 없어요"
+                                                AdminInquiryFilter.ALL -> "조건에 맞는 문의가 없어요"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Text(
+                                            text = "새로운 1:1 문의가 접수되면 이곳에 즉시 표시됩니다.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            items(
+                                items = filteredTickets,
+                                key = { it.id },
+                                contentType = { "admin_ticket" },
+                            ) { ticket ->
+                                AdminTicketCard(
+                                    ticket = ticket,
+                                    expanded = expandedId == ticket.id,
+                                    isBusy = busyTicketId == ticket.id,
+                                    isDark = isDark,
+                                    onToggle = {
+                                        expandedId = if (expandedId == ticket.id) null else ticket.id
+                                    },
+                                    onCopyDiagnostics = { text ->
+                                        copyToClipboard(context, "ITV 진단 정보", text)
+                                        Toast.makeText(context, "진단 정보를 복사했습니다.", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onSubmitReply = { replyText ->
+                                        scope.launch {
+                                            busyTicketId = ticket.id
+                                            SupportFirestoreRepository.submitAdminReply(
+                                                inquiryId = ticket.id,
+                                                replyText = replyText,
+                                                previousUpdatedAtMs = ticket.updatedAtEpochMs,
+                                            ).onSuccess { repliedAtMs ->
+                                                val adminUid = SupportFirestoreRepository.currentFirebaseUid()
+                                                tickets = tickets.map { item ->
+                                                    if (item.id == ticket.id) {
+                                                        item.copy(
+                                                            status = InquiryStatus.ANSWERED,
+                                                            adminReply = replyText,
+                                                            adminUid = adminUid,
+                                                            repliedAtEpochMs = repliedAtMs,
+                                                            updatedAtEpochMs = repliedAtMs,
+                                                            isReplyRead = false,
+                                                        )
+                                                    } else {
+                                                        item
+                                                    }
+                                                }
+                                                statusMessage = "✅ 답변이 저장되어 사용자 '내 문의 내역'에 반영되었습니다."
+                                                // Also sync local store if admin replied to their own test ticket
+                                                SupportInquiryStore.refreshFromCloud(context)
+                                            }.onFailure { err ->
+                                                statusMessage = "답변 저장 실패: ${err.message}"
+                                            }
+                                            busyTicketId = null
+                                        }
+                                    },
+                                    onRequestDelete = { pendingDeleteTicket = ticket },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminSectionTabBar(
+    selected: AdminSectionTab,
+    pendingInquiries: Int,
+    surveyCount: Int,
+    isDark: Boolean,
+    onSelect: (AdminSectionTab) -> Unit,
+) {
+    val containerBg = if (isDark) Color(0xFF17231C) else Color(0xFFE7DFD2)
+    val selectedBg = if (isDark) Color(0xFF24382C) else Color(0xFFFFFCF6)
+    val selectedBorder = if (isDark) Color(0xFF66BA8B) else ItvInkBorder
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerBg)
+            .border(1.2.dp, ItvInkBorder.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        AdminSectionTab.entries.forEach { tab ->
+            val isSelected = tab == selected
+            val badgeText = when (tab) {
+                AdminSectionTab.INQUIRIES -> if (pendingInquiries > 0) pendingInquiries.toString() else null
+                AdminSectionTab.SURVEYS -> if (surveyCount > 0) surveyCount.toString() else null
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSelected) selectedBg else Color.Transparent)
+                    .then(
+                        if (isSelected) {
+                            Modifier.border(1.2.dp, selectedBorder, RoundedCornerShape(10.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable { onSelect(tab) }
+                    .padding(vertical = 8.dp, horizontal = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = tab.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                if (badgeText != null) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
+                            .padding(start = 6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (tab == AdminSectionTab.INQUIRIES) Color(0xFFC8433A) else ItvGreen)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
                     ) {
+                        Text(
+                            text = badgeText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminSurveyResultsContent(
+    responses: List<AdminSurveyResponseItem>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    isDark: Boolean,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val submitted = remember(responses) { responses.filter { it.status == SurveyStatus.SUBMITTED } }
+    val skippedCount = remember(responses) { responses.count { it.status == SurveyStatus.SKIPPED } }
+    val avgOverall = remember(submitted) {
+        submitted.mapNotNull { it.overallSatisfaction }.takeIf { it.isNotEmpty() }?.average()
+    }
+    val avgHelpfulness = remember(submitted) {
+        submitted.mapNotNull { it.coachingHelpfulness }.takeIf { it.isNotEmpty() }?.average()
+    }
+    val avgFatigue = remember(submitted) {
+        submitted.mapNotNull { it.fatigueReduction }.takeIf { it.isNotEmpty() }?.average()
+    }
+    val overallAvg = remember(avgOverall, avgHelpfulness, avgFatigue) {
+        listOfNotNull(avgOverall, avgHelpfulness, avgFatigue).takeIf { it.isNotEmpty() }?.average()
+    }
+    val topFeatures = remember(submitted) {
+        submitted.mapNotNull { it.preferredFeature }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(4)
+    }
+
+    when {
+        isLoading && responses.isEmpty() -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(color = ItvGreen)
+                    Text(
+                        text = "설문 응답을 불러오는 중...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        errorMessage != null -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                ItvTactileCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = ItvCardSurface,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "설문 결과를 불러오지 못했습니다",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Firebase Console › Firestore › 규칙에 최신 firestore.rules(survey_responses)가 게시되었는지 확인해 주세요.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        TextButton(onClick = onRetry) {
+                            Text("다시 시도", color = ItvGreen, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        else -> {
+            LazyColumn(
+                modifier = modifier,
+                contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Summary KPI row
+                item(key = "survey_kpi") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AdminSurveyStatBox(
+                            label = "설문 제출",
+                            value = "${submitted.size}건",
+                            accent = ItvGreen,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AdminSurveyStatBox(
+                            label = "건너뜀",
+                            value = "${skippedCount}건",
+                            accent = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AdminSurveyStatBox(
+                            label = "종합 평점",
+                            value = overallAvg?.let { String.format(java.util.Locale.US, "%.1f / 5", it) } ?: "-",
+                            accent = if (isDark) Color(0xFFFFCC80) else Color(0xFFB26A00),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                // Breakdown card
+                if (submitted.isNotEmpty()) {
+                    item(key = "survey_breakdown") {
                         ItvTactileCard(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(18.dp),
                             containerColor = ItvCardSurface,
                         ) {
                             Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "관리자 권한 또는 Firestore 규칙 확인 필요",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = "항목별 평균 별점",
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error,
+                                    color = ItvGreen,
                                 )
-                                Text(
-                                    text = loadError ?: "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "1) firestore.rules 배포 확인\n2) Firebase Console › Firestore에 support_admins/$myUid 문서 등록 확인",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    lineHeight = 19.sp,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = {
-                                        copyToClipboard(context, "Firebase UID", myUid)
-                                        Toast.makeText(context, "UID를 복사했습니다.", Toast.LENGTH_SHORT).show()
-                                    }) {
-                                        Text("내 UID 복사", color = ItvGreen, fontWeight = FontWeight.Bold)
-                                    }
-                                    TextButton(onClick = { reload() }) {
-                                        Text("다시 시도", color = ItvGreen, fontWeight = FontWeight.Bold)
+                                AdminSurveyMetricRow("전반적인 앱 만족도", avgOverall)
+                                AdminSurveyMetricRow("코칭·휴식 미션 도움", avgHelpfulness)
+                                AdminSurveyMetricRow("시청 피로·과몰입 완화", avgFatigue)
+
+                                if (topFeatures.isNotEmpty()) {
+                                    HorizontalDivider(color = ItvInkBorder.copy(alpha = 0.2f))
+                                    Text(
+                                        text = "가장 도움 된 기능 TOP",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(topFeatures, key = { it.key }) { (feature, count) ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(ItvInsetSurface)
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            ) {
+                                                Text(
+                                                    text = "$feature (${count}명)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -442,13 +873,8 @@ fun AdminSupportCenterScreen(
                     }
                 }
 
-                filteredTickets.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                if (responses.isEmpty()) {
+                    item(key = "survey_empty") {
                         ItvTactileCard(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
@@ -461,19 +887,15 @@ fun AdminSupportCenterScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("🎉", fontSize = 34.sp)
+                                Text("📝", fontSize = 34.sp)
                                 Text(
-                                    text = when (selectedFilter) {
-                                        AdminInquiryFilter.PENDING -> "답변 대기 중인 문의가 없어요"
-                                        AdminInquiryFilter.ANSWERED -> "답변 완료된 문의가 없어요"
-                                        AdminInquiryFilter.ALL -> "조건에 맞는 문의가 없어요"
-                                    },
+                                    text = "아직 접수된 설문 응답이 없어요",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center,
                                 )
                                 Text(
-                                    text = "새로운 1:1 문의가 접수되면 이곳에 즉시 표시됩니다.",
+                                    text = "사용자가 우편함 공지나 팝업에서 설문을 제출하면 이곳에 집계됩니다.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -481,70 +903,180 @@ fun AdminSupportCenterScreen(
                             }
                         }
                     }
-                }
-
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(
-                            items = filteredTickets,
-                            key = { it.id },
-                            contentType = { "admin_ticket" },
-                        ) { ticket ->
-                            AdminTicketCard(
-                                ticket = ticket,
-                                expanded = expandedId == ticket.id,
-                                isBusy = busyTicketId == ticket.id,
-                                isDark = isDark,
-                                onToggle = {
-                                    expandedId = if (expandedId == ticket.id) null else ticket.id
-                                },
-                                onCopyDiagnostics = { text ->
-                                    copyToClipboard(context, "ITV 진단 정보", text)
-                                    Toast.makeText(context, "진단 정보를 복사했습니다.", Toast.LENGTH_SHORT).show()
-                                },
-                                onSubmitReply = { replyText ->
-                                    scope.launch {
-                                        busyTicketId = ticket.id
-                                        SupportFirestoreRepository.submitAdminReply(
-                                            inquiryId = ticket.id,
-                                            replyText = replyText,
-                                            previousUpdatedAtMs = ticket.updatedAtEpochMs,
-                                        ).onSuccess { repliedAtMs ->
-                                            val adminUid = SupportFirestoreRepository.currentFirebaseUid()
-                                            tickets = tickets.map { item ->
-                                                if (item.id == ticket.id) {
-                                                    item.copy(
-                                                        status = InquiryStatus.ANSWERED,
-                                                        adminReply = replyText,
-                                                        adminUid = adminUid,
-                                                        repliedAtEpochMs = repliedAtMs,
-                                                        updatedAtEpochMs = repliedAtMs,
-                                                        isReplyRead = false,
-                                                    )
-                                                } else {
-                                                    item
-                                                }
-                                            }
-                                            statusMessage = "✅ 답변이 저장되어 사용자 '내 문의 내역'에 반영되었습니다."
-                                            // Also sync local store if admin replied to their own test ticket
-                                            SupportInquiryStore.refreshFromCloud(context)
-                                        }.onFailure { err ->
-                                            statusMessage = "답변 저장 실패: ${err.message}"
-                                        }
-                                        busyTicketId = null
-                                    }
-                                },
-                                onRequestDelete = { pendingDeleteTicket = ticket },
-                            )
-                        }
+                } else {
+                    items(
+                        items = responses,
+                        key = { it.id },
+                        contentType = { "admin_survey_item" },
+                    ) { item ->
+                        AdminSurveyResponseCard(item = item, isDark = isDark)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminSurveyStatBox(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = ItvCardSurface,
+        border = BorderStroke(1.2.dp, ItvInkBorder.copy(alpha = 0.35f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = accent,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminSurveyMetricRow(
+    label: String,
+    avg: Double?,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = avg?.let { String.format(java.util.Locale.US, "★ %.2f / 5.0", it) } ?: "-",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Bold,
+            color = ItvGreen,
+        )
+    }
+}
+
+@Composable
+private fun AdminSurveyResponseCard(
+    item: AdminSurveyResponseItem,
+    isDark: Boolean,
+) {
+    val isSubmitted = item.status == SurveyStatus.SUBMITTED
+    val badgeBg = if (isSubmitted) {
+        if (isDark) Color(0xFF1F3829) else Color(0xFFE7F4EB)
+    } else {
+        ItvInsetSurface
+    }
+    val badgeFg = if (isSubmitted) {
+        if (isDark) Color(0xFF9EE6B6) else ItvGreen
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val timeLabel = remember(item.submittedAtMs) {
+        if (item.submittedAtMs > 0L) {
+            AdminDateFormatter.format(
+                Instant.ofEpochMilli(item.submittedAtMs).atZone(ZoneId.systemDefault())
+            )
+        } else {
+            "-"
+        }
+    }
+
+    ItvTactileCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        containerColor = ItvCardSurface,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (isSubmitted) "제출" else "건너뜀",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeFg,
+                    )
+                }
+                Text(
+                    text = "${item.authorProvider} · v${item.appVersion}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (isSubmitted) {
+                Text(
+                    text = "만족 ${item.overallSatisfaction ?: "-"}점 · 코칭도움 ${item.coachingHelpfulness ?: "-"}점 · 피로완화 ${item.fatigueReduction ?: "-"}점",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                item.preferredFeature?.let { feature ->
+                    Text(
+                        text = "👍 도움 된 기능: $feature",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isDark) Color(0xFF9EE6B6) else ItvGreen,
+                    )
+                }
+                if (item.freeComment.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ItvInsetSurface)
+                            .padding(10.dp),
+                    ) {
+                        Text(
+                            text = item.freeComment,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            lineHeight = 19.sp,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "사용자가 설문을 건너뛰었습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

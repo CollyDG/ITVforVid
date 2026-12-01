@@ -16,6 +16,7 @@ import com.example.itv.domain.records.NightReport
 import com.example.itv.domain.records.NightSegment
 import com.example.itv.domain.records.PreSleepWeightedWindows
 import com.example.itv.domain.records.Report
+import com.example.itv.domain.records.SleepPlausibilityPolicy
 import com.example.itv.domain.records.SleepSummaryPolicy
 import com.example.itv.domain.records.TimeWindowMs
 import com.example.itv.domain.records.WeightedPreSleepUsage
@@ -24,7 +25,10 @@ import com.example.itv.infrastructure.records.AndroidRecordSource
 import com.example.itv.infrastructure.storage.shortform.ShortformPersonalStatsStore
 import com.example.itv.presentation.usage.DailyStampPrefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -72,7 +76,8 @@ internal data class CalendarMonthHealthBundle(
     val facts: Map<LocalDate, DayResolvedFacts>,
     val tally: MonthlyHealthTally,
     val baselineBedtimeMinute: Int?,
-    val nightReport: NightReport?
+    val nightReport: NightReport?,
+    val weeklySleepProfile: SleepSummaryPolicy.WeeklySleepProfile? = null
 )
 
 /**
@@ -83,6 +88,13 @@ internal object CalendarHealthLoader {
 
     private const val MIN_PHONE_SESSION_MS = 120_000L // 2분 미만 퀵체크 필터링
     private const val DEFAULT_CACHE_MAX_AGE_MS = 120_000L
+    private const val MAX_CACHED_MONTHS = 4
+
+    private data class MonthCacheKey(
+        val viewMonth: YearMonth,
+        val today: LocalDate,
+        val stampedDates: Set<String>
+    )
 
     private data class PreloadedMonthCache(
         val viewMonth: YearMonth,
@@ -95,6 +107,31 @@ internal object CalendarHealthLoader {
 
     @Volatile
     private var preloadedMonthCache: PreloadedMonthCache? = null
+    private val monthCache = LinkedHashMap<MonthCacheKey, PreloadedMonthCache>(MAX_CACHED_MONTHS + 1, 0.75f, true)
+    private val cacheLock = Any()
+    private val inFlightKeyMutexes = ConcurrentHashMap<MonthCacheKey, Mutex>()
+
+    private fun isCacheEntryValid(entry: PreloadedMonthCache, maxAgeMs: Long): Boolean {
+        val ageMs = System.currentTimeMillis() - entry.cachedAtMs
+        if (ageMs !in 0L..maxAgeMs) return false
+        val yesterday = entry.today.minusDays(1)
+        if (entry.bundle.assessments[yesterday]?.tier == DailyHealthTier.IN_PROGRESS && ageMs > 5_000L) {
+            return false
+        }
+        return true
+    }
+
+    private fun putCacheEntry(entry: PreloadedMonthCache) {
+        val key = MonthCacheKey(entry.viewMonth, entry.today, entry.stampedDates)
+        preloadedMonthCache = entry
+        synchronized(cacheLock) {
+            monthCache[key] = entry
+            while (monthCache.size > MAX_CACHED_MONTHS) {
+                val eldestKey = monthCache.entries.firstOrNull()?.key ?: break
+                monthCache.remove(eldestKey)
+            }
+        }
+    }
 
     fun getCachedMonth(
         viewMonth: YearMonth,
@@ -102,16 +139,13 @@ internal object CalendarHealthLoader {
         stampedDates: Set<String>,
         maxAgeMs: Long = DEFAULT_CACHE_MAX_AGE_MS
     ): CalendarMonthHealthBundle? {
-        val entry = preloadedMonthCache ?: return null
-        val ageMs = System.currentTimeMillis() - entry.cachedAtMs
-        if (ageMs !in 0L..maxAgeMs) return null
-        if (entry.viewMonth != viewMonth || entry.today != today || entry.stampedDates != stampedDates) {
-            return null
-        }
-        val yesterday = today.minusDays(1)
-        if (entry.bundle.assessments[yesterday]?.tier == DailyHealthTier.IN_PROGRESS && ageMs > 5_000L) {
-            return null
-        }
+        val key = MonthCacheKey(viewMonth, today, stampedDates)
+        val entry = synchronized(cacheLock) { monthCache[key] }
+            ?: preloadedMonthCache?.takeIf {
+                it.viewMonth == viewMonth && it.today == today && it.stampedDates == stampedDates
+            }
+            ?: return null
+        if (!isCacheEntryValid(entry, maxAgeMs)) return null
         return entry.bundle
     }
 
@@ -123,17 +157,20 @@ internal object CalendarHealthLoader {
     ): CalendarMonthHealthBundle? {
         val entry = preloadedMonthCache ?: return null
         if (!entry.isFreshPreload) return null
-        val ageMs = System.currentTimeMillis() - entry.cachedAtMs
-        if (ageMs !in 0L..maxAgeMs) return null
         if (entry.viewMonth != viewMonth || entry.today != today || entry.stampedDates != stampedDates) {
             return null
         }
-        preloadedMonthCache = entry.copy(isFreshPreload = false)
+        if (!isCacheEntryValid(entry, maxAgeMs)) return null
+        val consumed = entry.copy(isFreshPreload = false)
+        putCacheEntry(consumed)
         return entry.bundle
     }
 
     fun clearCache() {
         preloadedMonthCache = null
+        synchronized(cacheLock) {
+            monthCache.clear()
+        }
     }
 
     /**
@@ -153,15 +190,18 @@ internal object CalendarHealthLoader {
             viewMonth = viewMonth,
             todayReport = todayRep,
             existingNightReport = nightRep,
-            stampedDates = stampedDates
-        )
-        preloadedMonthCache = PreloadedMonthCache(
-            viewMonth = viewMonth,
-            today = today,
             stampedDates = stampedDates,
-            bundle = bundle,
-            cachedAtMs = System.currentTimeMillis(),
-            isFreshPreload = true
+            forceRefresh = true
+        )
+        putCacheEntry(
+            PreloadedMonthCache(
+                viewMonth = viewMonth,
+                today = today,
+                stampedDates = stampedDates,
+                bundle = bundle,
+                cachedAtMs = System.currentTimeMillis(),
+                isFreshPreload = true
+            )
         )
         bundle
     }
@@ -183,12 +223,43 @@ internal object CalendarHealthLoader {
         viewMonth: YearMonth,
         todayReport: Report?,
         existingNightReport: NightReport?,
-        stampedDates: Set<String> = DailyStampPrefs.getStampedDates(context)
+        stampedDates: Set<String> = DailyStampPrefs.getStampedDates(context),
+        forceRefresh: Boolean = false
     ): CalendarMonthHealthBundle = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val zone = ZoneId.systemDefault()
-        val nowWallMs = System.currentTimeMillis()
         val today = LocalDate.now(zone)
+        val cacheKey = MonthCacheKey(viewMonth, today, stampedDates)
+        if (!forceRefresh) {
+            getCachedMonth(viewMonth, today, stampedDates)?.let { return@withContext it }
+        }
+        val keyMutex = inFlightKeyMutexes.computeIfAbsent(cacheKey) { Mutex() }
+        keyMutex.withLock {
+            if (!forceRefresh) {
+                getCachedMonth(viewMonth, today, stampedDates)?.let { return@withLock it }
+            }
+            loadMonthInternal(
+                appCtx = appCtx,
+                zone = zone,
+                today = today,
+                viewMonth = viewMonth,
+                todayReport = todayReport,
+                existingNightReport = existingNightReport,
+                stampedDates = stampedDates
+            )
+        }
+    }
+
+    private suspend fun loadMonthInternal(
+        appCtx: Context,
+        zone: ZoneId,
+        today: LocalDate,
+        viewMonth: YearMonth,
+        todayReport: Report?,
+        existingNightReport: NightReport?,
+        stampedDates: Set<String>
+    ): CalendarMonthHealthBundle {
+        val nowWallMs = System.currentTimeMillis()
         val yesterday = today.minusDays(1)
         val nowTime = LocalTime.now(zone)
 
@@ -379,6 +450,8 @@ internal object CalendarHealthLoader {
             }
 
             // Resolve previous night's sleep (waking on `date`) and tonight's sleep (waking on `date + 1`)
+            val prevHabitualRef = SleepPlausibilityPolicy.referenceForWakeDate(date, weeklySleepProfile)
+            val nightHabitualRef = SleepPlausibilityPolicy.referenceForWakeDate(nextDate, weeklySleepProfile)
             val prevNightSleep = CalendarDayCyclePolicy.resolveNightSleepForDate(
                 date = prevDate,
                 zone = zone,
@@ -389,7 +462,8 @@ internal object CalendarHealthLoader {
                 nextArchiveWakeupMin = archiveRec?.wakeupMinute,
                 nextArchiveSleepStartWallMs = archiveRec?.sleepStartWallMs,
                 nextArchiveSleepEndWallMs = archiveRec?.sleepEndWallMs,
-                nextArchiveSleepDurationMinutes = archiveRec?.sleepDurationMinutes
+                nextArchiveSleepDurationMinutes = archiveRec?.sleepDurationMinutes,
+                habitualReference = prevHabitualRef
             )
             val nightSleep = CalendarDayCyclePolicy.resolveNightSleepForDate(
                 date = date,
@@ -401,15 +475,21 @@ internal object CalendarHealthLoader {
                 nextArchiveWakeupMin = nextArchiveRec?.wakeupMinute,
                 nextArchiveSleepStartWallMs = nextArchiveRec?.sleepStartWallMs,
                 nextArchiveSleepEndWallMs = nextArchiveRec?.sleepEndWallMs,
-                nextArchiveSleepDurationMinutes = nextArchiveRec?.sleepDurationMinutes
+                nextArchiveSleepDurationMinutes = nextArchiveRec?.sleepDurationMinutes,
+                habitualReference = nightHabitualRef,
+                deferPrematureNowTime = if (isDateYesterday && dateKey !in stampedDates) nowTime else null
             )
 
+            val hasOngoingSleepOver2Hours = isDateYesterday &&
+                boundedNightReport?.ongoingRestStartMs?.let { (nowWallMs - it) >= 2L * 60 * 60 * 1000L } == true
             val isFinalized = CalendarDayCyclePolicy.isDateFinalized(
                 date = date,
                 today = today,
                 nowTime = nowTime,
                 nightSleep = nightSleep,
-                isDateStamped = dateKey in stampedDates
+                isDateStamped = dateKey in stampedDates,
+                habitualReference = nightHabitualRef,
+                hasOngoingSleepOver2Hours = hasOngoingSleepOver2Hours
             )
 
             // Strict sleep-cycle day partition [dayStartWallMs, dayEndWallMs)
@@ -774,16 +854,19 @@ internal object CalendarHealthLoader {
             facts = factsMap,
             tally = tally,
             baselineBedtimeMinute = baselineBedtimeMin,
-            nightReport = boundedNightReport
+            nightReport = boundedNightReport,
+            weeklySleepProfile = weeklySleepProfile
         )
-        preloadedMonthCache = PreloadedMonthCache(
-            viewMonth = viewMonth,
-            today = today,
-            stampedDates = stampedDates,
-            bundle = bundle,
-            cachedAtMs = System.currentTimeMillis()
+        putCacheEntry(
+            PreloadedMonthCache(
+                viewMonth = viewMonth,
+                today = today,
+                stampedDates = stampedDates,
+                bundle = bundle,
+                cachedAtMs = System.currentTimeMillis()
+            )
         )
-        bundle
+        return bundle
     }
 
     private fun computeWeightedPreSleepPhoneUsage(

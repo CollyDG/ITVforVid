@@ -115,4 +115,6 @@ internal data class MailboxNotice(
     val publishedDate: LocalDate,
     val isPinned: Boolean = false,
     val isRead: Boolean = false,
+    val actionLabel: String? = null,
+    val actionKey: String? = null,
 )

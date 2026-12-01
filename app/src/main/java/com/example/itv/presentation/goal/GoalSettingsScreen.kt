@@ -161,7 +161,7 @@ fun GoalSettingsScreen(viewModel: GoalSettingsViewModel, modifier: Modifier = Mo
 
     ItvVisualTheme {
     Surface(modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (loading) {
             CircularProgressIndicator()
             Text("저장된 목표를 불러오는 중입니다.")

@@ -75,6 +75,17 @@ object JevObservationHub {
             com.example.itv.infrastructure.observation.LightAndBrightnessTracker.notifyAppSwitched()
         }
     }
+
+    /**
+     * 외부 앱 위에 ITV 오버레이(강아지/미션 카드/HUD)가 떠 있어 접근성 활성 창이 일시적으로
+     * 우리 앱 패키지로 읽힐 때, 기존 외부 앱 포그라운드 기록을 유지하면서 freshness 타임스탬프만 갱신합니다.
+     */
+    fun touchKeepAlive(ownPackageName: String) {
+        val current = foregroundPackage
+        if (current != null && current != ownPackageName) {
+            checkedAt = SystemClock.elapsedRealtime()
+        }
+    }
 }
 data class JevAppSuppressionInfo(
     val packageName: String,
@@ -232,38 +243,45 @@ class JevRuntime private constructor(context: Context) {
     }
     private fun bedtime(settings: JevSettings): Int? {
         if(!settings.bedtimeEnabled)return null
-        val nowWall = System.currentTimeMillis()
-        val zone = java.time.ZoneId.systemDefault()
-        val lastSleep = com.example.itv.infrastructure.sleep.SleepWakeCycleStore.getLastCompletedSleep(appContext)
-        val minute=bedtimeMinute
-        if (minute != null) {
-            if (com.example.itv.domain.sleep.SleepWakeCyclePolicy.hasCompletedSleepForBedtimeCycle(
-                    nowWallMs = nowWall,
-                    targetMinuteOfDay = minute,
-                    zone = zone,
-                    lastSleepEndWallMs = lastSleep?.sleepEndWallMs,
-                    lastSleepDurationMs = lastSleep?.durationMs
-                )
-            ) {
-                return null
-            }
-            val now=ZonedDateTime.now(zone)
-            var start=now.toLocalDate().atStartOfDay(now.zone).plusMinutes(minute.toLong())
-            if(now.isBefore(start))start=start.minusDays(1)
-            val elapsed=Duration.between(start,now).toMinutes()
-            return elapsed.takeIf { it in 0 until settings.bedtimeWindowMinutes.toLong() }?.toInt()
-        }
-        // 수동 취침 목표가 없는 경우에도 자동 추정/권장 취침 시각 경과분을 폴백으로 연동합니다.
-        // 단, 이미 3시간 이상 수면을 완료하고 기상했다면 전날 취침 경과로 간주하지 않습니다.
+        // LightAndBrightnessTracker의 통합 취침 기준(직접 지정 → 적응형 권장 취침 → Room 취침 목표 → 기본 23:30)을
+        // 1순위로 사용하여 코칭 서비스·사전 개입·취침 케어와 동일한 취침 판정을 유지합니다.
         val ambientSnap = com.example.itv.infrastructure.observation.LightAndBrightnessTracker
             .getInstance(appContext).snapshot.value
         if (ambientSnap.hasWokenUpFromSleep) return null
-        val autoDist = ambientSnap.recommendedBedtimeDistanceMinutes ?: ambientSnap.bedtimeDistanceMinutes
         val maxWindow = minOf(
             settings.bedtimeWindowMinutes,
             com.example.itv.domain.sleep.SleepWakeCyclePolicy.MAX_POST_BEDTIME_MINUTES + 1
         )
-        return autoDist?.takeIf { it in 0 until maxWindow }
+        val recDist = ambientSnap.recommendedBedtimeDistanceMinutes
+        if (recDist != null) {
+            if (recDist !in 0 until maxWindow) return null
+            val rangeWidth = ambientSnap.recommendedBedtimeRangeMinutes
+            return if (recDist < rangeWidth) 0 else (recDist - rangeWidth)
+        }
+        val estDist = ambientSnap.bedtimeDistanceMinutes
+        if (estDist != null) {
+            return estDist.takeIf { it in 0 until maxWindow }
+        }
+        // LightAndBrightnessTracker가 아직 초기 취침 추정을 로드하기 전인 경우에만 Room BEDTIME 목표로 폴백합니다.
+        val minute = bedtimeMinute ?: return null
+        val nowWall = System.currentTimeMillis()
+        val zone = java.time.ZoneId.systemDefault()
+        val lastSleep = com.example.itv.infrastructure.sleep.SleepWakeCycleStore.getLastCompletedSleep(appContext)
+        if (com.example.itv.domain.sleep.SleepWakeCyclePolicy.hasCompletedSleepForBedtimeCycle(
+                nowWallMs = nowWall,
+                targetMinuteOfDay = minute,
+                zone = zone,
+                lastSleepEndWallMs = lastSleep?.sleepEndWallMs,
+                lastSleepDurationMs = lastSleep?.durationMs
+            )
+        ) {
+            return null
+        }
+        val now = ZonedDateTime.now(zone)
+        var start = now.toLocalDate().atStartOfDay(now.zone).plusMinutes(minute.toLong())
+        if (now.isBefore(start)) start = start.minusDays(1)
+        val elapsed = Duration.between(start, now).toMinutes()
+        return elapsed.takeIf { it in 0 until maxWindow.toLong() }?.toInt()
     }
     fun enrichContext(base: JevContext, nowElapsed: Long = SystemClock.elapsedRealtime()): JevContext {
         val personal = ShortformPersonalStatsStore.quickContextMetrics(
@@ -299,7 +317,7 @@ class JevRuntime private constructor(context: Context) {
         val overheated = isActiveShortformScreen && ((streak >= 3 && (effSpm1m ?: 0.0) >= 10.0) || ((effSpm1m ?: 0.0) >= 12.0 && (accel1m ?: 0.0) >= 3.0))
 
         val ambient = com.example.itv.infrastructure.observation.LightAndBrightnessTracker.getInstance(appContext).snapshot.value
-        val isOccluded = ambient.isOccluded || (ambient.isNear && (ambient.proximityDistanceCm ?: 5f) <= 1.0f)
+        val isOccluded = ambient.isOccluded
         val bedtimeDist = ambient.bedtimeDistanceMinutes ?: base.bedtimePassedMinutes
 
         val ytSwipes = maxOf(
@@ -359,8 +377,11 @@ class JevRuntime private constructor(context: Context) {
             ambientLux = ambient.lux,
             screenBrightness = ambient.screenBrightness,
             isNearOrOccluded = isOccluded,
+            isLikelyShadowInLitRoom = ambient.isLikelyShadowInLitRoom,
+            isEffectiveDarkRoom = ambient.effectiveDarkRoom,
             bedtimeDistanceMinutes = bedtimeDist,
             recommendedBedtimeDistanceMinutes = ambient.recommendedBedtimeDistanceMinutes,
+            recommendedBedtimeRangeMinutes = ambient.recommendedBedtimeRangeMinutes,
             userEnvironmentState = ambient.userEnvironmentState.name,
             estimatedDayType = personal.estimatedDayType?.name,
             dayTypeReason = personal.dayTypeReason,
@@ -600,8 +621,13 @@ class JevRuntime private constructor(context: Context) {
             }
         }
         val isYoutubeFg = pkg == JevSettings.YOUTUBE
-        val isShortsNow = screen == 1 || (isYoutubeFg && com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.isActivelyInShortsOrComments())
+        val isInstagramFg = pkg == JevSettings.INSTAGRAM
+        val isShortsNow = screen == 1 ||
+            (isYoutubeFg && com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.isActivelyInShortsOrComments()) ||
+            (isInstagramFg && com.example.itv.infrastructure.observation.instagram.InstagramTracker.isActivelyInReelsCommentsOrStory())
         val isLongformNow = isYoutubeFg && com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.isActivelyWatchingLongform()
+        val isGeneralAppDeferred = !isYoutubeFg && !isInstagramFg &&
+            com.example.itv.infrastructure.observation.GeneralAppTracker.isInterventionDeferredOrBlocked(pkg)
 
         val currentApproval=approval
         val approvalContext=c?.let {
@@ -611,8 +637,8 @@ class JevRuntime private constructor(context: Context) {
         }
         val isLandscapeNow = appContext.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         if(currentApproval!=null) {
-            if (sameAppSafe && approvalContext?.quality == "VALID" && (isShortsNow || isLongformNow || isLandscapeNow)) {
-                // 숏폼·롱폼 영상 시청 중 또는 가로 모드 사용 중에는 종료/세로 전환 시점까지 승인을 만료시키지 않고 유지함
+            if (sameAppSafe && approvalContext?.quality == "VALID" && (isShortsNow || isLongformNow || isGeneralAppDeferred || isLandscapeNow)) {
+                // 숏폼·롱폼·게임/몰입 앱 시청·플레이 중 또는 가로 모드 사용 중에는 종료/전환 시점까지 승인을 만료시키지 않고 유지함
                 approval = currentApproval.copy(requestedAt = now)
             } else if (!JevCandidatePolicy.resultIsCurrent(currentApproval.settings.revision,s,currentApproval.captured,approvalContext,now-currentApproval.requestedAt)) {
                 suppress(currentApproval.trial,"STALE_CONTEXT_OR_RESULT");approval=null
@@ -635,7 +661,13 @@ class JevRuntime private constructor(context: Context) {
             getAppSuppressionInfo(targetPkg, now, nowWall)
         }
         val reasons=if(c!=null)JevCandidatePolicy.reasons(c,s) else emptyList()
-        val isDarkAmbient = c != null && (c.ambientLux ?: 999f) <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.DARK_LUX_THRESHOLD && !c.isNearOrOccluded
+        val isDarkAmbient = c != null &&
+            com.example.itv.domain.coaching.ContextualPreInterventionPolicy.computeUnifiedDarknessLevel(
+                ambientLux = c.ambientLux,
+                isOccluded = c.isNearOrOccluded,
+                isLikelyShadow = c.isLikelyShadowInLitRoom,
+                isEffectiveDark = c.isEffectiveDarkRoom
+            ) > 0.0
         if (isDarkAmbient) {
             if (darkSince == null) darkSince = now
         } else {
@@ -1116,6 +1148,8 @@ class JevRuntime private constructor(context: Context) {
     }
     fun onMissionRestSuccess() {
         pendingTransferApproval = null
+        val now = SystemClock.elapsedRealtime()
+        val cooldownUntil = now + 300_000L // 5분 재개입 억제 쿨타임
         val fg = JevObservationHub.foregroundPackage
         val targetPkg = fg?.takeIf { store.settings.value.targets(it) }
             ?: displayedApproval?.captured?.packageName
@@ -1123,31 +1157,38 @@ class JevRuntime private constructor(context: Context) {
             ?: lastObservedContext?.packageName
         if (targetPkg != null) {
             tracker.resetContinuous(targetPkg)
-            controls[targetPkg]?.let {
-                it.suppressedSession = tracker.states[targetPkg]?.id
-                it.deferUntil = SystemClock.elapsedRealtime() + 300_000L // 5분 재개입 억제 쿨타임
+            controls.getOrPut(targetPkg) { Attempt() }.let {
+                it.suppressedSession = null
+                it.deferUntil = cooldownUntil
+                it.lastOutcome = "MISSION_REST_SUCCESS"
+                it.lastOutcomeAt = now
                 it.asked = false
             }
         } else {
             for (pkg in listOf(JevSettings.INSTAGRAM, JevSettings.YOUTUBE)) {
                 tracker.resetContinuous(pkg)
-                controls[pkg]?.let {
-                    it.suppressedSession = tracker.states[pkg]?.id
-                    it.deferUntil = SystemClock.elapsedRealtime() + 300_000L
+                controls.getOrPut(pkg) { Attempt() }.let {
+                    it.suppressedSession = null
+                    it.deferUntil = cooldownUntil
+                    it.lastOutcome = "MISSION_REST_SUCCESS"
+                    it.lastOutcomeAt = now
                     it.asked = false
                 }
             }
         }
         tracker.resetContinuous("ALL")
-        controls["ALL"]?.let {
-            it.suppressedSession = tracker.states["ALL"]?.id
-            it.deferUntil = SystemClock.elapsedRealtime() + 300_000L
+        controls.getOrPut("ALL") { Attempt() }.let {
+            it.suppressedSession = null
+            it.deferUntil = cooldownUntil
+            it.lastOutcome = "MISSION_REST_SUCCESS"
+            it.lastOutcomeAt = now
             it.asked = false
         }
         resetContentSwitchCounters()
         resetProbability("MISSION_REST_SUCCESS")
         approval = null
         displayedApproval = null
+        persist()
     }
 
     /** 휴식 미션 성공 또는 3분 이상 자연 휴식 시 롱폼 전환 횟수와 숏폼 스와이프 수, 직전 Jev 개입 확률을 초기화합니다. */

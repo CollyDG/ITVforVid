@@ -10,6 +10,8 @@ import com.example.itv.domain.records.AppHourUsage
 import com.example.itv.domain.records.DailyHourlyBreakdown
 import com.example.itv.domain.records.NightReport
 import com.example.itv.domain.records.Report
+import com.example.itv.domain.records.SleepConfirmation
+import com.example.itv.domain.records.SleepPlausibilityPolicy
 import com.example.itv.domain.records.calculateDailyHourlyBreakdowns
 import com.example.itv.infrastructure.coaching.CoachingConsentStore
 import com.example.itv.infrastructure.records.AndroidRecordSource
@@ -23,6 +25,7 @@ import org.json.JSONObject
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Locale
@@ -128,6 +131,8 @@ internal object MonthlyUsageArchiveStore {
     private var cachedDailyRecords: Map<String, DailyArchiveRecord> = emptyMap()
     @Volatile
     private var lastAutoBackfillElapsedMs: Long = 0L
+    @Volatile
+    private var lastSyncSnapshotElapsedMs: Long = 0L
     private var initialized = false
 
     @Synchronized
@@ -222,6 +227,7 @@ internal object MonthlyUsageArchiveStore {
             cachedDailyRecords = emptyMap()
             cachedSummaries = emptyMap()
             lastAutoBackfillElapsedMs = 0L
+            lastSyncSnapshotElapsedMs = 0L
             initialized = false
             val base = File(appCtx.noBackupFilesDir, FILE_NAME)
             runCatching { AtomicFile(base).delete() }
@@ -421,6 +427,77 @@ internal object MonthlyUsageArchiveStore {
     }
 
     /**
+     * Immediately persists a user-confirmed sleep choice (`SLEEP` or `NOT_SLEEP`) into the 6-month archive
+     * without waiting for the periodic sync throttle, and clears stale pre-sleep values for `wakeDate - 1`
+     * so CalendarHealthLoader cleanly recalculates the affected day's score & tier.
+     */
+    suspend fun applySleepConfirmation(
+        context: Context,
+        confirmation: SleepConfirmation,
+        zone: ZoneId = ZoneId.systemDefault(),
+        today: LocalDate = LocalDate.now(zone)
+    ) = withContext(Dispatchers.IO) {
+        val wakeDate = runCatching { LocalDate.parse(confirmation.date) }.getOrNull() ?: return@withContext
+        val cutoffDate = today.minusMonths(MAX_RETENTION_MONTHS)
+        if (wakeDate.isBefore(cutoffDate) || wakeDate.isAfter(today)) return@withContext
+
+        mutex.withLock {
+            ensureLoaded(context)
+            val appCtx = context.applicationContext
+            val updatedDailies = cachedDailyRecords.toMutableMap()
+            val wakeKey = wakeDate.toString()
+            val existingWake = updatedDailies[wakeKey]
+            val wakeBase = existingWake ?: DailyArchiveRecord(
+                date = wakeKey,
+                totalPhoneMs = 0L,
+                shortformMs = 0L,
+                dayType = if (wakeDate.dayOfWeek.value in 6..7) "REST_DAY" else "WORKDAY"
+            )
+
+            val nextWake = when {
+                confirmation.choice == "SLEEP" && confirmation.startMs != null && confirmation.endMs != null -> {
+                    val startZdt = Instant.ofEpochMilli(confirmation.startMs).atZone(zone)
+                    val endZdt = Instant.ofEpochMilli(confirmation.endMs).atZone(zone)
+                    val bedMin = startZdt.hour * 60 + startZdt.minute
+                    val wakeMin = endZdt.hour * 60 + endZdt.minute
+                    val durMin = (confirmation.endMs - confirmation.startMs).coerceAtLeast(0L) / 60_000.0
+                    wakeBase.copy(
+                        bedtimeMinute = bedMin,
+                        wakeupMinute = wakeMin,
+                        sleepStartWallMs = confirmation.startMs,
+                        sleepEndWallMs = confirmation.endMs,
+                        sleepDurationMinutes = durMin,
+                        sleepConfirmed = true
+                    )
+                }
+                confirmation.choice == "NOT_SLEEP" -> {
+                    wakeBase.copy(
+                        bedtimeMinute = null,
+                        wakeupMinute = null,
+                        sleepStartWallMs = null,
+                        sleepEndWallMs = null,
+                        sleepDurationMinutes = null,
+                        sleepConfirmed = true
+                    )
+                }
+                else -> wakeBase
+            }
+            updatedDailies[wakeKey] = nextWake
+
+            // Clear stale pre-sleep snapshot on the night date (wakeDate - 1) so the new sleep choice recalculates cleanly
+            val nightKey = wakeDate.minusDays(1).toString()
+            updatedDailies[nightKey]?.let { nightRec ->
+                updatedDailies[nightKey] = nightRec.copy(
+                    preSleepUsageMinutes = null,
+                    preSleepShortformMinutes = null
+                )
+            }
+
+            commitUpdatedDailiesLocked(appCtx, updatedDailies, today)
+        }
+    }
+
+    /**
      * Persists a single day's 24-hour usage distribution and top used apps for 6-month retention.
      */
     suspend fun upsertDayHourlyAndApps(
@@ -614,10 +691,18 @@ internal object MonthlyUsageArchiveStore {
         context: Context,
         todayUsageReport: Report?,
         periodUsageReport: Report?,
-        nightReport: NightReport?
+        nightReport: NightReport?,
+        minIntervalMs: Long = 0L
     ) = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoaded(context)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (minIntervalMs > 0L &&
+                lastSyncSnapshotElapsedMs > 0L &&
+                nowElapsed - lastSyncSnapshotElapsedMs < minIntervalMs
+            ) {
+                return@withLock
+            }
             val appCtx = context.applicationContext
             val today = LocalDate.now()
             val zone = ZoneId.systemDefault()
@@ -803,9 +888,26 @@ internal object MonthlyUsageArchiveStore {
 
             // 6. Incorporate NightReport Sleep / Non-Use Observations (respecting fresh-start boundary)
             val filteredNightReport = AccountDataBoundaryStore.filterNightReport(nightReport, boundaryMs)
-            filteredNightReport?.segments?.forEach { seg ->
-                val wakeDate = seg.wakeDate
+            val nowTime = LocalTime.now(zone)
+            val archivedBedWakePairs = updatedDailies.values.mapNotNull { rec ->
+                if (rec.date == today.toString()) return@mapNotNull null
+                val b = rec.bedtimeMinute ?: return@mapNotNull null
+                val w = rec.wakeupMinute ?: return@mapNotNull null
+                b to w
+            }
+            val habitualRef = SleepPlausibilityPolicy.referenceFromArchivedMinutes(archivedBedWakePairs)
+            val candidatesByWakeDate = filteredNightReport?.candidates.orEmpty().groupBy { it.wakeDate }
+            filteredNightReport?.segments?.forEach { rawSeg ->
+                val wakeDate = rawSeg.wakeDate
+                val dayCands = candidatesByWakeDate[wakeDate].orEmpty()
+                val seg = SleepPlausibilityPolicy.selectMainSegment(dayCands, zone, habitualRef) ?: rawSeg
                 if (!wakeDate.isBefore(cutoffDate) && !wakeDate.isAfter(today)) {
+                    // Never persist a premature early-night gap (e.g., 19:30~01:00 at 01:30 AM) into today's archive
+                    if (wakeDate == today &&
+                        SleepPlausibilityPolicy.isPrematureAutoWakeup(seg, zone, nowTime, habitualRef)
+                    ) {
+                        return@forEach
+                    }
                     val dateKey = wakeDate.toString()
                     val startZdt = Instant.ofEpochMilli(seg.start).atZone(zone)
                     val bedtimeMin = startZdt.hour * 60 + startZdt.minute
@@ -838,29 +940,43 @@ internal object MonthlyUsageArchiveStore {
             }.getOrDefault(emptyList())
             confirmedSleeps.forEach { conf ->
                 val d = runCatching { LocalDate.parse(conf.recordDate) }.getOrNull() ?: return@forEach
-                if (!d.isBefore(cutoffDate) && !d.isAfter(today) &&
-                    conf.choice == "SLEEP" && conf.startMs != null && conf.endMs != null
-                ) {
+                if (!d.isBefore(cutoffDate) && !d.isAfter(today)) {
                     val dateKey = conf.recordDate
-                    val startZdt = Instant.ofEpochMilli(conf.startMs).atZone(zone)
-                    val endZdt = Instant.ofEpochMilli(conf.endMs).atZone(zone)
-                    val bedMin = startZdt.hour * 60 + startZdt.minute
-                    val wakeMin = endZdt.hour * 60 + endZdt.minute
-                    val durMin = (conf.endMs - conf.startMs).coerceAtLeast(0L) / 60_000.0
                     val existing = updatedDailies[dateKey]
-                    updatedDailies[dateKey] = (existing ?: DailyArchiveRecord(
-                        date = dateKey,
-                        totalPhoneMs = 0L,
-                        shortformMs = 0L,
-                        dayType = if (d.dayOfWeek.value in 6..7) "REST_DAY" else "WORKDAY"
-                    )).copy(
-                        bedtimeMinute = bedMin,
-                        wakeupMinute = wakeMin,
-                        sleepStartWallMs = conf.startMs,
-                        sleepEndWallMs = conf.endMs,
-                        sleepDurationMinutes = durMin,
-                        sleepConfirmed = true
-                    )
+                    if (conf.choice == "SLEEP" && conf.startMs != null && conf.endMs != null) {
+                        val startZdt = Instant.ofEpochMilli(conf.startMs).atZone(zone)
+                        val endZdt = Instant.ofEpochMilli(conf.endMs).atZone(zone)
+                        val bedMin = startZdt.hour * 60 + startZdt.minute
+                        val wakeMin = endZdt.hour * 60 + endZdt.minute
+                        val durMin = (conf.endMs - conf.startMs).coerceAtLeast(0L) / 60_000.0
+                        updatedDailies[dateKey] = (existing ?: DailyArchiveRecord(
+                            date = dateKey,
+                            totalPhoneMs = 0L,
+                            shortformMs = 0L,
+                            dayType = if (d.dayOfWeek.value in 6..7) "REST_DAY" else "WORKDAY"
+                        )).copy(
+                            bedtimeMinute = bedMin,
+                            wakeupMinute = wakeMin,
+                            sleepStartWallMs = conf.startMs,
+                            sleepEndWallMs = conf.endMs,
+                            sleepDurationMinutes = durMin,
+                            sleepConfirmed = true
+                        )
+                    } else if (conf.choice == "NOT_SLEEP") {
+                        updatedDailies[dateKey] = (existing ?: DailyArchiveRecord(
+                            date = dateKey,
+                            totalPhoneMs = 0L,
+                            shortformMs = 0L,
+                            dayType = if (d.dayOfWeek.value in 6..7) "REST_DAY" else "WORKDAY"
+                        )).copy(
+                            bedtimeMinute = null,
+                            wakeupMinute = null,
+                            sleepStartWallMs = null,
+                            sleepEndWallMs = null,
+                            sleepDurationMinutes = null,
+                            sleepConfirmed = true
+                        )
+                    }
                 }
             }
 
@@ -885,6 +1001,7 @@ internal object MonthlyUsageArchiveStore {
             }
 
             commitUpdatedDailiesLocked(appCtx, updatedDailies, today)
+            lastSyncSnapshotElapsedMs = SystemClock.elapsedRealtime()
         }
     }
 
@@ -894,6 +1011,9 @@ internal object MonthlyUsageArchiveStore {
         today: LocalDate
     ) {
         val validDailies = pruneToSixMonths(updatedDailies, today)
+        if (validDailies == cachedDailyRecords && cachedSummaries.isNotEmpty()) {
+            return
+        }
         val updatedSummaries = buildMonthlySummaries(validDailies)
         cachedDailyRecords = validDailies
         cachedSummaries = updatedSummaries
@@ -1153,7 +1273,8 @@ internal object MonthlyUsageArchiveStore {
         runCatching {
             val fos = file.startWrite()
             try {
-                fos.bufferedWriter().use { it.write(serialized) }
+                // Do NOT close `fos` before `finishWrite(fos)` — AtomicFile syncs and closes it.
+                fos.write(serialized.toByteArray(Charsets.UTF_8))
                 file.finishWrite(fos)
             } catch (e: Exception) {
                 file.failWrite(fos)

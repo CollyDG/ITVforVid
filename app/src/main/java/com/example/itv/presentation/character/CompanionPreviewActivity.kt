@@ -26,7 +26,6 @@ import com.example.itv.domain.coaching.InterventionReasonResolver
 import com.example.itv.domain.coaching.RestMissionCatalog
 import com.example.itv.domain.coaching.RestRecommendation
 import com.example.itv.domain.coaching.UserPosture
-import com.example.itv.infrastructure.coaching.UserCoachingSettingsStore
 import com.example.itv.infrastructure.observation.LightAndBrightnessTracker
 import com.example.itv.presentation.coaching.CoachingOverlayFactory
 import com.example.itv.presentation.coaching.HudPuppyFaceRenderer
@@ -602,9 +601,8 @@ class CompanionPreviewActivity : Activity() {
         }
 
         val snap = tracker.snapshot.value
-        val userSettingIntensity = UserCoachingSettingsStore.getInstance(this).loadSettings().characterIntensity
         val isStrong = (mode == "offer_strong" || (mode == "retry" && lastIntensity == CharacterIntensity.STRONG))
-        val intensity = if (isStrong) CharacterIntensity.STRONG else userSettingIntensity
+        val intensity = if (isStrong) CharacterIntensity.STRONG else CharacterIntensity.NORMAL
         lastIntensity = intensity
         val rec = RestMissionCatalog.pick(snap.posture, isStrong)
         activeRecommendation = rec

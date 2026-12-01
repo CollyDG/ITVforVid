@@ -93,6 +93,33 @@ private object SleepTabMemoryCache {
 
     fun isFresh(nowElapsed: Long = SystemClock.elapsedRealtime()): Boolean =
         nightReport != null && (nowElapsed - loadedAtElapsedMs) in 0L..30_000L
+
+    fun invalidate() {
+        loadedAtElapsedMs = 0L
+    }
+}
+
+internal fun invalidateSleepTabMemoryCache() {
+    SleepTabMemoryCache.invalidate()
+}
+
+private fun applyPlausibilityRanking(
+    merged: MergedSleepData,
+    weeklyProfile: SleepSummaryPolicy.WeeklySleepProfile?,
+    zone: ZoneId
+): MergedSleepData {
+    if (merged.segments.isEmpty()) return merged
+    val candidatesByDate = merged.candidates.groupBy { it.wakeDate }
+    val reRankedSegments = merged.segments.map { seg ->
+        val dayCands = candidatesByDate[seg.wakeDate].orEmpty()
+        if (dayCands.size <= 1) {
+            seg
+        } else {
+            val ref = SleepPlausibilityPolicy.referenceForWakeDate(seg.wakeDate, weeklyProfile)
+            SleepPlausibilityPolicy.selectMainSegment(dayCands, zone, ref) ?: seg
+        }
+    }
+    return merged.copy(segments = reRankedSegments)
 }
 
 /**
@@ -167,7 +194,8 @@ fun SleepEstimationTabContent(
                             context = context,
                             todayUsageReport = null,
                             periodUsageReport = null,
-                            nightReport = loadedNights
+                            nightReport = loadedNights,
+                            minIntervalMs = 60_000L
                         )
                     }
                 }
@@ -242,6 +270,9 @@ fun SleepEstimationTabContent(
             candidates = mergedSleep.candidates,
             zone = zone
         )
+    }
+    val rankedMergedSleep = remember(mergedSleep, weeklySleepProfile, zone) {
+        applyPlausibilityRanking(mergedSleep, weeklySleepProfile, zone)
     }
     val adaptiveTarget = remember(weeklySleepProfile, nowZdt) {
         SleepSummaryPolicy.getAdaptiveBedtimeTarget(
@@ -447,7 +478,7 @@ fun SleepEstimationTabContent(
                         selectedMonth = viewMonth,
                         summaryToday = summaryToday,
                         zone = zone,
-                        mergedSleep = mergedSleep,
+                        mergedSleep = rankedMergedSleep,
                         confirmations = confirmations,
                         isDark = isDark,
                         cardContentColor = cardContentColor,
@@ -541,6 +572,9 @@ internal fun NightSummary(
             zone = zone
         )
     }
+    val rankedMergedSleep = remember(mergedSleep, weeklySleepProfile, zone) {
+        applyPlausibilityRanking(mergedSleep, weeklySleepProfile, zone)
+    }
     val adaptiveTarget = remember(weeklySleepProfile, nowZdt) {
         SleepSummaryPolicy.getAdaptiveBedtimeTarget(
             weeklyProfile = weeklySleepProfile,
@@ -580,7 +614,7 @@ internal fun NightSummary(
                 selectedMonth = selectedMonth,
                 summaryToday = summaryToday,
                 zone = zone,
-                mergedSleep = mergedSleep,
+                mergedSleep = rankedMergedSleep,
                 confirmations = confirmations,
                 isDark = isDark,
                 cardContentColor = cardContentColor,

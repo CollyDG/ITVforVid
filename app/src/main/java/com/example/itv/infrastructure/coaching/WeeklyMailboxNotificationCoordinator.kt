@@ -36,9 +36,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object MailboxNavigationBus {
     private val _openMailboxNonce = MutableStateFlow(0)
     val openMailboxNonce: StateFlow<Int> = _openMailboxNonce.asStateFlow()
+    private val consumedMailboxNonce = java.util.concurrent.atomic.AtomicInteger(0)
 
     fun requestOpenMailbox() {
         _openMailboxNonce.value = _openMailboxNonce.value + 1
+    }
+
+    fun consumeOpenMailboxRequest(nonce: Int): Boolean {
+        if (nonce <= 0) return false
+        while (true) {
+            val prev = consumedMailboxNonce.get()
+            if (nonce <= prev) return false
+            if (consumedMailboxNonce.compareAndSet(prev, nonce)) return true
+        }
     }
 }
 

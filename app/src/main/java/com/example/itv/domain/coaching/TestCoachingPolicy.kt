@@ -30,7 +30,7 @@ internal object TestCoachingPolicy {
     /**
      * Calculates required rest duration scaled by session continuous usage.
      * In test mode: 15s (<10m), 20s (10m~25m), 30s (>=25m).
-     * In normal/Jev mode: 30s (<15m), 180s (15m~30m), 300s (>=30m).
+     * In normal/Jev mode: 30s (<5m), 120s (5m~15m), 180s (15m~30m), 300s (>=30m).
      */
     fun calculateRestMs(isJev: Boolean, continuousUsedMs: Long = 0L): Long {
         return if (!isJev) {

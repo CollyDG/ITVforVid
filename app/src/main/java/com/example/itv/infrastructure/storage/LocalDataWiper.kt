@@ -14,6 +14,7 @@ import com.example.itv.infrastructure.sleep.BedtimeMemoStore
 import com.example.itv.infrastructure.storage.shortform.ReelsUsageStore
 import com.example.itv.infrastructure.storage.shortform.ShortformDailyStore
 import com.example.itv.infrastructure.support.SupportInquiryStore
+import com.example.itv.infrastructure.survey.UserSurveyStore
 import com.example.itv.infrastructure.theme.UserThemeStore
 import com.example.itv.presentation.coaching.CoachingAutoStart
 import com.example.itv.presentation.usage.DailyStampPrefs
@@ -59,7 +60,9 @@ internal object LocalDataWiper {
         "itv_mission_counts_v1",
         "itv_theme_prefs_v1",
         CloudSyncRepository.PREF_NAME,
-        SupportInquiryStore.PREF_NAME
+        SupportInquiryStore.PREF_NAME,
+        UserSurveyStore.PREF_NAME,
+        com.example.itv.infrastructure.social.FriendActivitySharePrefs.PREF_NAME
     )
 
     internal val SHARED_PREF_NAMES_TO_CLEAR = SIGN_OUT_PREF_NAMES_TO_CLEAR + listOf(
@@ -133,7 +136,10 @@ internal object LocalDataWiper {
         runCatching { BedtimeMemoStore.getInstance(appCtx).clear() }
         runCatching { UserThemeStore.reset(appCtx) }
         runCatching { CloudSyncRepository.clearLocalStatus(appCtx) }
+        runCatching { com.example.itv.infrastructure.social.FriendActivitySharePrefs.reset(appCtx) }
+        runCatching { com.example.itv.infrastructure.social.FriendStreakRepository.reset() }
         runCatching { SupportInquiryStore.reset(appCtx) }
+        runCatching { UserSurveyStore.reset(appCtx) }
         runCatching { DailyCloudBackupWorker.cancel(appCtx) }
 
         // 5. Synchronously clear target SharedPreferences files

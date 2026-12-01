@@ -13,7 +13,8 @@ internal data class ResolvedNightSleep(
     val sleepEndWallMs: Long? = null,
     val matchedSegment: NightSegment? = null,
     val hasExplicitNoSleep: Boolean = false,
-    val hasWakeupResolved: Boolean = false
+    val hasWakeupResolved: Boolean = false,
+    val isDeferredPrematureWakeup: Boolean = false
 )
 
 internal data class DayCycleBounds(
@@ -108,11 +109,17 @@ internal object CalendarDayCyclePolicy {
         nextArchiveWakeupMin: Int?,
         nextArchiveSleepStartWallMs: Long? = null,
         nextArchiveSleepEndWallMs: Long? = null,
-        nextArchiveSleepDurationMinutes: Double? = null
+        nextArchiveSleepDurationMinutes: Double? = null,
+        habitualReference: HabitualSleepReference? = null,
+        deferPrematureNowTime: LocalTime? = null
     ): ResolvedNightSleep {
         val nextDate = date.plusDays(1)
-        val wakeSegment = segments.firstOrNull { it.wakeDate == nextDate && it.end != null }
-            ?: candidates.firstOrNull { it.wakeDate == nextDate && it.end != null }
+        val dayCandidates = candidates.filter { it.wakeDate == nextDate && it.end != null }
+        val wakeSegment = SleepPlausibilityPolicy.selectMainSegment(
+            candidates = dayCandidates,
+            zone = zone,
+            reference = habitualReference
+        ) ?: segments.firstOrNull { it.wakeDate == nextDate && it.end != null }
 
         if (wakeConf != null && wakeConf.choice == "NOT_SLEEP") {
             return ResolvedNightSleep(
@@ -124,18 +131,42 @@ internal object CalendarDayCyclePolicy {
         if (wakeConf != null && wakeConf.choice == "SLEEP" && wakeConf.startMs != null && wakeConf.endMs != null) {
             val startZdt = Instant.ofEpochMilli(wakeConf.startMs).atZone(zone)
             val endZdt = Instant.ofEpochMilli(wakeConf.endMs).atZone(zone)
+            val durationMin = (wakeConf.endMs - wakeConf.startMs).coerceAtLeast(0L) / 60_000.0
+            val matchedBriefWakes = (dayCandidates + listOfNotNull(wakeSegment)).firstOrNull {
+                it.start == wakeConf.startMs && it.end == wakeConf.endMs
+            }?.briefWakeCount ?: 0
+            val confirmedSegment = NightSegment(
+                wakeDate = nextDate,
+                start = wakeConf.startMs,
+                end = wakeConf.endMs,
+                minutes = durationMin,
+                briefWakeCount = matchedBriefWakes
+            )
             return ResolvedNightSleep(
                 bedtimeMinute = startZdt.hour * 60 + startZdt.minute,
                 wakeupMinute = endZdt.hour * 60 + endZdt.minute,
-                sleepDurationMinutes = (wakeConf.endMs - wakeConf.startMs).coerceAtLeast(0L) / 60_000.0,
+                sleepDurationMinutes = durationMin,
                 bedtimeStartWallMs = wakeConf.startMs,
                 sleepEndWallMs = wakeConf.endMs,
-                matchedSegment = wakeSegment,
+                matchedSegment = confirmedSegment,
                 hasWakeupResolved = true
             )
         }
 
         if (wakeSegment != null && wakeSegment.end != null) {
+            if (deferPrematureNowTime != null &&
+                SleepPlausibilityPolicy.isPrematureAutoWakeup(
+                    segment = wakeSegment,
+                    zone = zone,
+                    nowTime = deferPrematureNowTime,
+                    reference = habitualReference
+                )
+            ) {
+                return ResolvedNightSleep(
+                    hasWakeupResolved = false,
+                    isDeferredPrematureWakeup = true
+                )
+            }
             val startZdt = Instant.ofEpochMilli(wakeSegment.start).atZone(zone)
             val endZdt = Instant.ofEpochMilli(wakeSegment.end).atZone(zone)
             return ResolvedNightSleep(
@@ -210,11 +241,30 @@ internal object CalendarDayCyclePolicy {
     }
 
     /**
+     * Resolves the all-nighter fallback finalization cutoff for yesterday:
+     * - Without personal sleep history: keeps default 12:00 noon ([ALL_NIGHTER_FINALIZE_CUTOFF]).
+     * - With personal sleep history: uses `clamp(avgWake + 4h, 13:00, 16:00)` so weekend/late
+     *   sleepers (e.g. sleeping 05:00~13:00) are not prematurely finalized as all-nighters at 12:00.
+     */
+    fun resolveAllNighterFinalizeCutoff(habitualReference: HabitualSleepReference?): LocalTime {
+        if (habitualReference == null || habitualReference.sampleCount <= 0) {
+            return ALL_NIGHTER_FINALIZE_CUTOFF
+        }
+        val avgWakeMin = ((habitualReference.avgEndMinute % 1440) + 1440) % 1440
+        if (avgWakeMin !in (4 * 60)..(14 * 60)) {
+            return LocalTime.of(13, 0)
+        }
+        val cutoffMin = (avgWakeMin + 4 * 60).coerceIn(13 * 60, 16 * 60)
+        return LocalTime.of(cutoffMin / 60, cutoffMin % 60)
+    }
+
+    /**
      * Finalization rule:
      * - Today is always IN_PROGRESS (finalizes after tonight's sleep).
      * - Yesterday stays IN_PROGRESS while sleep for yesterday's night has not been measured yet
      *   (even past midnight into early morning today!), finalizing once wake-up is detected/confirmed,
-     *   already stamped, or at the noon all-nighter fallback so the calendar never permanently deadlocks.
+     *   already stamped, or once the dynamic all-nighter cutoff is reached without an active >= 2h
+     *   ongoing sleep session (capped at 16:00 so the calendar never permanently deadlocks).
      * - Older dates (< yesterday) are always finalized.
      */
     fun isDateFinalized(
@@ -222,12 +272,21 @@ internal object CalendarDayCyclePolicy {
         today: LocalDate,
         nowTime: LocalTime,
         nightSleep: ResolvedNightSleep,
-        isDateStamped: Boolean
+        isDateStamped: Boolean,
+        habitualReference: HabitualSleepReference? = null,
+        hasOngoingSleepOver2Hours: Boolean = false
     ): Boolean {
         return when {
             date == today -> false
-            date == today.minusDays(1) ->
-                isDateStamped || nightSleep.hasWakeupResolved || nowTime >= ALL_NIGHTER_FINALIZE_CUTOFF
+            date == today.minusDays(1) -> {
+                if (isDateStamped || nightSleep.hasWakeupResolved) {
+                    true
+                } else if (hasOngoingSleepOver2Hours && nowTime < LocalTime.of(16, 0)) {
+                    false
+                } else {
+                    nowTime >= resolveAllNighterFinalizeCutoff(habitualReference)
+                }
+            }
             else -> true
         }
     }

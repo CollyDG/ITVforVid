@@ -14,13 +14,17 @@ internal class TestMissionController(private val journal: CoachingJournal,
         isStrong: Boolean = false,
         continuousUsedMs: Long = 0L,
         customRestMs: Long? = null,
-        rewardEligible: Boolean = true
+        rewardEligible: Boolean = true,
+        deferStartTimeout: Boolean = false
     ) {
         val startMs = TestCoachingPolicy.missionStartMs(isJev)
         val restMs = customRestMs ?: TestCoachingPolicy.calculateRestMs(isJev, continuousUsedMs)
         journal.structured(id,"MISSION_REQUESTED")
         state.begin(id, now, startMs, restMs, requireFacedown, isStrong, rewardEligible); history.begin(id)
-        scheduler.cancelStartTimeout(); scheduler.scheduleStartTimeout(startMs)
+        scheduler.cancelStartTimeout()
+        if (!deferStartTimeout) {
+            scheduler.scheduleStartTimeout(startMs)
+        }
         val typeDesc = if (requireFacedown) "스마트폰 바닥에 엎어두기" else "화면을 연속 ${restMs / 1000L}초 끄기"
         val rewardSuffix = if (rewardEligible) "" else " · 미션 미수락(보상 미지급)"
         journal.add(id, "휴식 미션 시작 · $typeDesc (${restMs / 1000L}초)$rewardSuffix")
@@ -87,6 +91,15 @@ internal class TestMissionController(private val journal: CoachingJournal,
         val rewardEligible = state.rewardEligible
         state.displayed()
         journal.add(id, if (rewardEligible) "미션 완료 안내 표시" else "자동 휴식 완료 · 미션 미수락으로 보상 미지급")
+    }
+    fun cancelByUser(reason: String = "사용자 선택으로 휴식 미션 종료") {
+        val id = state.id ?: return
+        if (state.pending) return
+        journal.structured(id, "CANCELLED")
+        history.finish(id, "cancelled")
+        scheduler.cancelStartTimeout()
+        journal.add(id, reason)
+        state.clear()
     }
     fun stop() {
         state.id?.let { journal.structured(it,"INTERRUPTED"); history.finish(it, "interrupted") }

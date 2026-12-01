@@ -135,6 +135,49 @@ class CoachingIntegrationTest {
         mission.screenOn(27_000L)
         assertEquals(listOf("success"), outcomes)
     }
+    @Test fun deferredStartTimeoutWaitsUntilMissionCardConfirmedAndStillSupportsDirectScreenOff() {
+        val journal = Journal()
+        val outcomes = mutableListOf<String>()
+        var scheduleCount = 0
+        var lastScheduledMs = 0L
+        val mission = TestMissionController(journal, object : MissionHistory {
+            override fun begin(id: String) {}
+            override fun finish(id: String, result: String) { outcomes.add(result) }
+        }, object : MissionScheduler {
+            override fun cancelStartTimeout() {}
+            override fun scheduleStartTimeout(delayMs: Long) {
+                scheduleCount += 1
+                lastScheduledMs = delayMs
+            }
+        })
+        // Reading mission card: timeout must NOT be scheduled yet
+        mission.begin("card-read-id", 0L, isJev = true, deferStartTimeout = true)
+        assertEquals(0, scheduleCount)
+        assertEquals("card-read-id", mission.state.id)
+        assertFalse(mission.state.started)
+
+        // User reads card for 25s, then taps "미션 확인" -> start timeout begins now
+        mission.refreshStartDeadline(25_000L, isJev = true)
+        assertEquals(1, scheduleCount)
+        assertEquals(10_000L, lastScheduledMs)
+        assertEquals(35_000L, mission.state.startDeadline)
+
+        // Turns screen off 5s after confirmation and rests 30s -> success
+        mission.screenOff(30_000L)
+        assertTrue(mission.state.started)
+        mission.screenOn(60_000L)
+        assertEquals(listOf("success"), outcomes)
+
+        // Also verify turning screen off directly while reading card (without tapping confirm) succeeds
+        outcomes.clear()
+        scheduleCount = 0
+        mission.begin("direct-off-id", 100_000L, isJev = false, deferStartTimeout = true)
+        assertEquals(0, scheduleCount)
+        mission.screenOff(120_000L)
+        assertTrue(mission.state.started)
+        mission.screenOn(135_000L)
+        assertEquals(listOf("success"), outcomes)
+    }
     @Test fun missionFailsWhenScreenNotTurnedOffInTime() {
         val journal=Journal()
         val outcomes=mutableListOf<String>()
@@ -166,6 +209,31 @@ class CoachingIntegrationTest {
         assertEquals(com.example.itv.domain.coaching.TestMissionWake.INCOMPLETE, wake)
         assertTrue(outcomes.isEmpty())
         assertFalse(mission.state.pending)
+    }
+    @Test fun cancelByUserClearsIncompleteMissionAndCancelsTimeout() {
+        val journal = Journal()
+        val outcomes = mutableListOf<String>()
+        var cancelCount = 0
+        val mission = TestMissionController(journal, object : MissionHistory {
+            override fun begin(id: String) {}
+            override fun finish(id: String, result: String) { outcomes.add(result) }
+        }, object : MissionScheduler {
+            override fun cancelStartTimeout() { cancelCount++ }
+            override fun scheduleStartTimeout(delayMs: Long) {}
+        })
+        mission.begin("cancel-id", 0L, isJev = true)
+        mission.screenOff(2_000L)
+        val wake = mission.screenOn(10_000L)
+        assertEquals(com.example.itv.domain.coaching.TestMissionWake.INCOMPLETE, wake)
+        assertEquals("cancel-id", mission.state.id)
+
+        val cancelsBefore = cancelCount
+        mission.cancelByUser("계속하기 선택 · 미완료 휴식 미션 종료")
+        assertNull(mission.state.id)
+        assertEquals(0L, mission.state.accumulatedRestMs)
+        assertEquals(listOf("cancelled"), outcomes)
+        assertTrue(cancelCount > cancelsBefore)
+        assertTrue(journal.events.any { it.first == "cancel-id" && it.second == "CANCELLED" })
     }
     @Test fun facedownRestMissionRequiresFacedownToSucceed() {
         val journal=Journal()

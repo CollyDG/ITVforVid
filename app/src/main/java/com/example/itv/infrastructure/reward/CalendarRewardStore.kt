@@ -8,6 +8,7 @@ import com.example.itv.domain.reward.CalendarStreakPolicy
 import com.example.itv.domain.reward.CalendarStreakSummary
 import com.example.itv.domain.reward.MonthlyChestTier
 import com.example.itv.domain.reward.RewardGrantResult
+import com.example.itv.domain.reward.StampStreakGrantResult
 import com.example.itv.domain.reward.StreakProtectionSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +23,8 @@ internal data class CalendarRewardSnapshot(
     val bestStreak: Int = 0,
     val protectedDates: Set<LocalDate> = emptySet(),
     val claimedChestKeys: Set<String> = emptySet(),
+    val claimedStreakMilestones: Set<Int> = emptySet(),
+    val rewardedStampDates: Set<LocalDate> = emptySet(),
     val recentDayTiers: Map<LocalDate, DailyHealthTier> = emptyMap(),
     val lastAutoProtectedDate: LocalDate? = null,
     val lastAutoProtectionSource: StreakProtectionSource? = null
@@ -42,7 +45,8 @@ internal data class MonthlyChestClaimResult(
 )
 
 /**
- * 캘린더 월간 보물상자 수령 상태, 건강 스탬프 스트릭, 자동 스트릭 보호(보호권 -> 부족 시 포인트 자동 사용)를 저장합니다.
+ * 캘린더 월간 보물상자 수령 상태, 건강 스탬프 스트릭, 자동 스트릭 보호(보호권 -> 부족 시 포인트 자동 사용) 및
+ * 아침 스탬프 확정 시 연속 스트릭 보상 자동 지급 상태를 저장합니다.
  */
 internal object CalendarRewardStore {
     internal const val PREF_NAME = "itv_calendar_reward_store_v1"
@@ -51,6 +55,8 @@ internal object CalendarRewardStore {
     private const val KEY_BEST_STREAK = "key_best_streak"
     private const val KEY_PROTECTED_DATES = "key_protected_dates"
     private const val KEY_CLAIMED_CHESTS = "key_claimed_chests"
+    private const val KEY_CLAIMED_STREAK_MILESTONES = "key_claimed_streak_milestones"
+    private const val KEY_REWARDED_STAMP_DATES = "key_rewarded_stamp_dates"
     private const val KEY_RECENT_DAY_TIERS = "key_recent_day_tiers"
     private const val KEY_LAST_AUTO_SHIELD_DATE = "key_last_auto_shield_date"
     private const val KEY_LAST_AUTO_PROTECTION_SOURCE = "key_last_auto_protection_source"
@@ -243,6 +249,129 @@ internal object CalendarRewardStore {
         )
     }
 
+    /**
+     * 아침 스탬프(해맑음/웃음)가 확정되어 찍힐 때 연속 스트릭 보상을 자동 지급합니다.
+     * - 날짜별 1회 지급(`rewardedStampDates`) 및 마일스톤 최초 1회 지급(`claimedStreakMilestones`)으로
+     *   재시청/뒤로가기/중복 호출 시에도 중복 지급이 절대 발생하지 않습니다.
+     */
+    @Synchronized
+    fun grantMorningStampStreakRewards(
+        context: Context,
+        date: LocalDate,
+        tier: DailyHealthTier,
+        today: LocalDate = LocalDate.now()
+    ): StampStreakGrantResult? {
+        if (!CalendarStreakPolicy.isPositiveStamp(tier)) return null
+        val p = prefs(context)
+        val snapshot = getSnapshot(context)
+        if (date in snapshot.rewardedStampDates) return null
+
+        val effectiveToday = if (date.isAfter(today)) date else today
+        val cutoff = effectiveToday.minusDays(RECENT_TIER_RETENTION_DAYS)
+        val mergedTiers = snapshot.recentDayTiers.toMutableMap()
+        mergedTiers.keys.removeAll { it.isBefore(cutoff) }
+        mergedTiers[date] = tier
+
+        val availablePoints = UserRewardStore.getReward(context).currentPoints
+        val summary = CalendarStreakPolicy.evaluateStreak(
+            dayTiers = mergedTiers,
+            today = effectiveToday,
+            protectedDates = snapshot.protectedDates,
+            availableShields = snapshot.streakShieldCount,
+            availablePoints = availablePoints,
+            persistedBestStreak = snapshot.bestStreak
+        )
+        // 방금 찍은 date가 어제(또는 오늘)인 정상 흐름에서는 summary.currentStreak을 사용하고,
+        // 혹시 기준일 경계 차이가 있어도 양성 스탬프 1일 이상은 보장합니다.
+        val resultingStreak = summary.currentStreak.coerceAtLeast(1)
+
+        val payout = CalendarStreakPolicy.computeStampStreakPayout(
+            resultingStreak = resultingStreak,
+            tier = tier,
+            currentShields = snapshot.streakShieldCount,
+            claimedMilestones = snapshot.claimedStreakMilestones
+        )
+
+        val rewardResult = UserRewardStore.grantBonusReward(
+            context = context,
+            expGain = payout.totalExp,
+            pointGain = payout.totalPoints
+        )
+
+        val nextShields = (snapshot.streakShieldCount + payout.shieldsGained)
+            .coerceIn(0, CalendarStreakPolicy.MAX_STREAK_SHIELDS)
+        val nextBest = maxOf(snapshot.bestStreak, summary.bestStreak, resultingStreak)
+        val nextClaimedMilestones = snapshot.claimedStreakMilestones +
+            payout.unlockedMilestones.map { it.requiredDays }
+        val nextRewardedDates = (snapshot.rewardedStampDates + date)
+            .filterTo(mutableSetOf()) { !it.isBefore(cutoff) }
+
+        p.edit()
+            .putInt(KEY_STREAK_SHIELDS, nextShields)
+            .putInt(KEY_BEST_STREAK, nextBest)
+            .putStringSet(KEY_CLAIMED_STREAK_MILESTONES, nextClaimedMilestones.map { it.toString() }.toSet())
+            .putStringSet(KEY_REWARDED_STAMP_DATES, nextRewardedDates.map { it.toString() }.toSet())
+            .putStringSet(
+                KEY_RECENT_DAY_TIERS,
+                mergedTiers.entries.map { "${it.key}=${it.value.name}" }.toSet()
+            )
+            .apply()
+
+        _state.value = snapshot.copy(
+            streakShieldCount = nextShields,
+            bestStreak = nextBest,
+            claimedStreakMilestones = nextClaimedMilestones,
+            rewardedStampDates = nextRewardedDates,
+            recentDayTiers = mergedTiers
+        )
+
+        return StampStreakGrantResult(
+            date = date,
+            tier = tier,
+            resultingStreak = resultingStreak,
+            dailyBonusExp = payout.dailyBonus.exp,
+            dailyBonusPoints = payout.dailyBonus.points,
+            unlockedMilestones = payout.unlockedMilestones,
+            totalExpGained = payout.totalExp,
+            totalPointsGained = payout.totalPoints,
+            shieldsGained = payout.shieldsGained,
+            overflowShieldBonusPoints = payout.overflowShieldBonusPoints,
+            didLevelUp = rewardResult.didLevelUp,
+            newLevel = rewardResult.newLevel
+        )
+    }
+
+    /**
+     * 긍정/부정 여부와 관계없이 확정된 아침 스탬프 등급을 최근 스탬프 캐시에 즉시 반영합니다.
+     * 친구 프로필의 '오늘의 스탬프 얼굴' 동기화가 슬픔/화남/아픔 스탬프에도 즉시 반응하도록 보장합니다.
+     */
+    @Synchronized
+    fun recordFinalizedStampTier(
+        context: Context,
+        date: LocalDate,
+        tier: DailyHealthTier,
+        today: LocalDate = LocalDate.now()
+    ) {
+        if (tier == DailyHealthTier.NO_DATA || tier == DailyHealthTier.IN_PROGRESS) return
+        val p = prefs(context)
+        val snapshot = getSnapshot(context)
+        val effectiveToday = if (date.isAfter(today)) date else today
+        val cutoff = effectiveToday.minusDays(RECENT_TIER_RETENTION_DAYS)
+        val mergedTiers = snapshot.recentDayTiers.toMutableMap()
+        mergedTiers.keys.removeAll { it.isBefore(cutoff) }
+        if (mergedTiers[date] == tier) return
+        mergedTiers[date] = tier
+
+        p.edit()
+            .putStringSet(
+                KEY_RECENT_DAY_TIERS,
+                mergedTiers.entries.map { "${it.key}=${it.value.name}" }.toSet()
+            )
+            .apply()
+
+        _state.value = snapshot.copy(recentDayTiers = mergedTiers)
+    }
+
     @Synchronized
     fun reset(context: Context) {
         prefs(context).edit().clear().apply()
@@ -271,6 +400,14 @@ internal object CalendarRewardStore {
             .putInt(KEY_BEST_STREAK, merged.bestStreak)
             .putStringSet(KEY_PROTECTED_DATES, merged.protectedDates.map { it.toString() }.toSet())
             .putStringSet(KEY_CLAIMED_CHESTS, merged.claimedChestKeys)
+            .putStringSet(
+                KEY_CLAIMED_STREAK_MILESTONES,
+                merged.claimedStreakMilestones.map { it.toString() }.toSet()
+            )
+            .putStringSet(
+                KEY_REWARDED_STAMP_DATES,
+                merged.rewardedStampDates.map { it.toString() }.toSet()
+            )
             .putStringSet(
                 KEY_RECENT_DAY_TIERS,
                 merged.recentDayTiers.entries.map { "${it.key}=${it.value.name}" }.toSet()
@@ -303,6 +440,8 @@ internal object CalendarRewardStore {
         }
         val mergedProtected = local.protectedDates + remote.protectedDates
         val mergedClaimed = local.claimedChestKeys + remote.claimedChestKeys
+        val mergedClaimedMilestones = local.claimedStreakMilestones + remote.claimedStreakMilestones
+        val mergedRewardedDates = local.rewardedStampDates + remote.rewardedStampDates
         val mergedTiers = buildMap {
             putAll(remote.recentDayTiers)
             putAll(local.recentDayTiers)
@@ -319,6 +458,8 @@ internal object CalendarRewardStore {
             bestStreak = maxOf(local.bestStreak, remote.bestStreak).coerceAtLeast(0),
             protectedDates = mergedProtected,
             claimedChestKeys = mergedClaimed,
+            claimedStreakMilestones = mergedClaimedMilestones,
+            rewardedStampDates = mergedRewardedDates,
             recentDayTiers = mergedTiers,
             lastAutoProtectedDate = latestDate,
             lastAutoProtectionSource = latestSource
@@ -354,6 +495,23 @@ internal object CalendarRewardStore {
             .takeLast(30)
             .forEach { claimedArr.put(it) }
         obj.put("claimedChests", claimedArr)
+
+        val milestoneArr = JSONArray()
+        snapshot.claimedStreakMilestones
+            .filter { it > 0 }
+            .sorted()
+            .take(30)
+            .forEach { milestoneArr.put(it) }
+        obj.put("claimedStreakMilestones", milestoneArr)
+
+        val rewardedDatesArr = JSONArray()
+        snapshot.rewardedStampDates
+            .map { it.toString() }
+            .filter { it >= cutoffDateStr }
+            .sorted()
+            .takeLast(60)
+            .forEach { rewardedDatesArr.put(it) }
+        obj.put("rewardedStampDates", rewardedDatesArr)
 
         if (includeRecentTiers && snapshot.recentDayTiers.isNotEmpty()) {
             val tiersObj = JSONObject()
@@ -405,6 +563,24 @@ internal object CalendarRewardStore {
             }
         }
 
+        val claimedMilestones = mutableSetOf<Int>()
+        obj.optJSONArray("claimedStreakMilestones")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val days = arr.optInt(i, -1)
+                if (days > 0) claimedMilestones.add(days)
+            }
+        }
+
+        val rewardedDates = mutableSetOf<LocalDate>()
+        obj.optJSONArray("rewardedStampDates")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val raw = arr.optString(i)
+                if (raw.isNotBlank() && raw >= cutoffDateStr) {
+                    runCatching { LocalDate.parse(raw) }.getOrNull()?.let { rewardedDates.add(it) }
+                }
+            }
+        }
+
         val recentTiers = mutableMapOf<LocalDate, DailyHealthTier>()
         obj.optJSONObject("recentDayTiers")?.let { tiersObj ->
             tiersObj.keys().forEach { dateStr ->
@@ -428,6 +604,8 @@ internal object CalendarRewardStore {
             bestStreak = best,
             protectedDates = protected,
             claimedChestKeys = claimed,
+            claimedStreakMilestones = claimedMilestones,
+            rewardedStampDates = rewardedDates,
             recentDayTiers = recentTiers,
             lastAutoProtectedDate = lastAutoDate,
             lastAutoProtectionSource = lastAutoSource
@@ -445,6 +623,14 @@ internal object CalendarRewardStore {
             ?.toSet()
             ?: emptySet()
         val claimed = p.getStringSet(KEY_CLAIMED_CHESTS, emptySet())?.toSet() ?: emptySet()
+        val claimedMilestones = p.getStringSet(KEY_CLAIMED_STREAK_MILESTONES, emptySet())
+            ?.mapNotNull { it.toIntOrNull()?.takeIf { d -> d > 0 } }
+            ?.toSet()
+            ?: emptySet()
+        val rewardedDates = p.getStringSet(KEY_REWARDED_STAMP_DATES, emptySet())
+            ?.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+            ?.toSet()
+            ?: emptySet()
         val recentTiers = buildMap {
             p.getStringSet(KEY_RECENT_DAY_TIERS, emptySet())?.forEach { entry ->
                 val parts = entry.split('=')
@@ -465,6 +651,8 @@ internal object CalendarRewardStore {
             bestStreak = best,
             protectedDates = protected,
             claimedChestKeys = claimed,
+            claimedStreakMilestones = claimedMilestones,
+            rewardedStampDates = rewardedDates,
             recentDayTiers = recentTiers,
             lastAutoProtectedDate = lastAuto,
             lastAutoProtectionSource = lastAutoSource

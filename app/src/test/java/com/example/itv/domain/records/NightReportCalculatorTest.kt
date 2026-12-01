@@ -129,4 +129,105 @@ class NightReportCalculatorTest {
         assertEquals(fbEnd, seg.end)
         assertFalse(report.candidates.isEmpty())
     }
+
+    @Test
+    fun `brief 2-minute nocturnal bathroom wake merges split sleep into single 7_5h segment`() {
+        val today = LocalDate.of(2026, 11, 26)
+        val sleepStart = wallMs(today, 0, 0, 0)
+        val midWake = wallMs(today, 3, 30, 0)
+        val backToSleep = wallMs(today, 3, 32, 0) // 2 min (> 60s NightRestTracker cutoff)
+        val finalWake = wallMs(today, 7, 30, 0)
+        val now = wallMs(today, 7, 40, 0)
+
+        val events = listOf(
+            UsageObservation(sleepStart, ObservationKind.SCREEN_NON_INTERACTIVE, null),
+            UsageObservation(midWake, ObservationKind.SCREEN_INTERACTIVE, null),
+            UsageObservation(midWake, ObservationKind.KEYGUARD_HIDDEN, null),
+            UsageObservation(backToSleep, ObservationKind.SCREEN_NON_INTERACTIVE, null),
+            UsageObservation(finalWake, ObservationKind.SCREEN_INTERACTIVE, null),
+            UsageObservation(finalWake, ObservationKind.KEYGUARD_HIDDEN, null)
+        )
+
+        val report = calculateNightReport(events, days = 3, zone = zone, now = now)
+        val seg = report.segments.firstOrNull { it.wakeDate == today }
+        assertTrue("Expected merged full-night sleep segment", seg != null)
+        assertEquals(sleepStart, seg!!.start)
+        assertEquals(finalWake, seg.end)
+        assertEquals(450.0, seg.minutes, 0.1)
+        assertEquals(1, seg.briefWakeCount)
+        assertEquals("Should produce a single merged candidate instead of two fragments", 1, report.candidates.count { it.wakeDate == today })
+    }
+
+    @Test
+    fun `two 2_5h nocturnal fragments split by 70s wake merge into 5h sleep instead of vanishing`() {
+        val today = LocalDate.of(2026, 11, 26)
+        val sleepStart = wallMs(today, 0, 30, 0)
+        val midWake = wallMs(today, 3, 0, 0)        // 2.5h (< 3h alone)
+        val backToSleep = wallMs(today, 3, 1, 10)   // 70s wake
+        val finalWake = wallMs(today, 5, 30, 0)     // ~2.5h (< 3h alone)
+        val now = wallMs(today, 5, 40, 0)
+
+        val events = listOf(
+            UsageObservation(sleepStart, ObservationKind.SCREEN_NON_INTERACTIVE, null),
+            UsageObservation(midWake, ObservationKind.SCREEN_INTERACTIVE, null),
+            UsageObservation(midWake, ObservationKind.KEYGUARD_HIDDEN, null),
+            UsageObservation(backToSleep, ObservationKind.SCREEN_NON_INTERACTIVE, null),
+            UsageObservation(finalWake, ObservationKind.SCREEN_INTERACTIVE, null),
+            UsageObservation(finalWake, ObservationKind.KEYGUARD_HIDDEN, null)
+        )
+
+        val report = calculateNightReport(events, days = 3, zone = zone, now = now)
+        val seg = report.segments.firstOrNull { it.wakeDate == today }
+        assertTrue("5h split sleep must NOT vanish as an all-nighter", seg != null)
+        assertEquals(sleepStart, seg!!.start)
+        assertEquals(finalWake, seg.end)
+        assertEquals(300.0, seg.minutes, 0.1)
+        assertEquals(1, seg.briefWakeCount)
+    }
+
+    @Test
+    fun `daytime meetings split by 5-minute break at 11_00 are NOT merged`() {
+        val today = LocalDate.of(2026, 11, 26)
+        val m1Start = wallMs(today, 9, 0, 0)
+        val m1End = wallMs(today, 11, 0, 0)   // 2h
+        val m2Start = wallMs(today, 11, 5, 0) // 5m break during daytime
+        val m2End = wallMs(today, 13, 0, 0)   // 2h
+        val now = wallMs(today, 13, 10, 0)
+
+        val events = listOf(
+            UsageObservation(m1Start, ObservationKind.SCREEN_NON_INTERACTIVE, null),
+            UsageObservation(m1End, ObservationKind.SCREEN_INTERACTIVE, null),
+            UsageObservation(m1End, ObservationKind.KEYGUARD_HIDDEN, null),
+            UsageObservation(m2Start, ObservationKind.SCREEN_NON_INTERACTIVE, null),
+            UsageObservation(m2End, ObservationKind.SCREEN_INTERACTIVE, null),
+            UsageObservation(m2End, ObservationKind.KEYGUARD_HIDDEN, null)
+        )
+
+        val report = calculateNightReport(events, days = 3, zone = zone, now = now)
+        assertTrue("Daytime 2h+2h meetings must NOT merge into a fake 4h sleep", report.segments.none { it.wakeDate == today })
+    }
+
+    @Test
+    fun `morning wake followed by 25-minute shower screen-off is NOT merged into sleep`() {
+        val today = LocalDate.of(2026, 11, 26)
+        val sleepStart = wallMs(today, 0, 0, 0)
+        val realWake = wallMs(today, 7, 0, 0)
+        val showerStart = wallMs(today, 7, 3, 0) // 3m phone check
+        val showerEnd = wallMs(today, 7, 28, 0)  // 25m screen-off (< 45m fragment threshold)
+        val now = wallMs(today, 7, 40, 0)
+
+        val events = listOf(
+            UsageObservation(sleepStart, ObservationKind.SCREEN_NON_INTERACTIVE, null),
+            UsageObservation(realWake, ObservationKind.SCREEN_INTERACTIVE, null),
+            UsageObservation(realWake, ObservationKind.KEYGUARD_HIDDEN, null),
+            UsageObservation(showerStart, ObservationKind.SCREEN_NON_INTERACTIVE, null),
+            UsageObservation(showerEnd, ObservationKind.SCREEN_INTERACTIVE, null),
+            UsageObservation(showerEnd, ObservationKind.KEYGUARD_HIDDEN, null)
+        )
+
+        val report = calculateNightReport(events, days = 3, zone = zone, now = now)
+        val seg = report.segments.firstOrNull { it.wakeDate == today }
+        assertTrue(seg != null)
+        assertEquals("Wake time must stay at 07:00, not absorb 25m shower", realWake, seg!!.end)
+    }
 }

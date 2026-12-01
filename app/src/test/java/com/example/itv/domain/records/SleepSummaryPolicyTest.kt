@@ -240,4 +240,40 @@ class SleepSummaryPolicyTest {
         val r830 = SleepSummaryPolicy.computeRecommendedBedtimeRange(8, 30)
         assertEquals("00:30~01:30", r830.formatRange())
     }
+
+    @Test
+    fun `estimateBedtimeWindow learns from multi-candidate day when daytime gap and night sleep are clearly distinct`() {
+        val date = LocalDate.of(2026, 11, 20)
+        // Night sleep: 00:00 ~ 07:30 (7.5h)
+        val nightStart = ZonedDateTime.of(2026, 11, 20, 0, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val nightEnd = ZonedDateTime.of(2026, 11, 20, 7, 30, 0, 0, zone).toInstant().toEpochMilli()
+        // Afternoon work/class non-use: 13:00 ~ 16:30 (3.5h)
+        val dayStart = ZonedDateTime.of(2026, 11, 20, 13, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val dayEnd = ZonedDateTime.of(2026, 11, 20, 16, 30, 0, 0, zone).toInstant().toEpochMilli()
+
+        val nightSeg = NightSegment(wakeDate = date, start = nightStart, end = nightEnd, minutes = 450.0, briefWakeCount = 0)
+        val daytimeGap = NightSegment(wakeDate = date, start = dayStart, end = dayEnd, minutes = 210.0, briefWakeCount = 0)
+
+        val window = SleepSummaryPolicy.estimateBedtimeWindow(
+            confirmations = emptyMap(),
+            candidates = listOf(daytimeGap, nightSeg),
+            zone = zone
+        )
+        assertNotNull("Clear night sleep + daytime work gap should be learned automatically", window)
+        assertEquals(1, window!!.validCount)
+        assertEquals(0, window.avgStartHour)
+        assertEquals(0, window.avgStartMinute)
+        assertEquals(7, window.avgEndHour)
+        assertEquals(30, window.avgEndMinute)
+        assertEquals(450L, window.avgDurationMinutes)
+
+        val weekly = SleepSummaryPolicy.estimateWeeklySleepProfile(
+            confirmations = emptyMap(),
+            candidates = listOf(daytimeGap, nightSeg),
+            zone = zone
+        )
+        assertNotNull(weekly)
+        assertEquals(1, weekly!!.totalValidDays)
+        assertNotNull(weekly.dayProfiles[date.dayOfWeek])
+    }
 }

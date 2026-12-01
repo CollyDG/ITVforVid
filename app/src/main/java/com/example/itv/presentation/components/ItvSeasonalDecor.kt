@@ -33,9 +33,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 // Flat primitive arrays for foreground drifting specks (zero Triple/List boxing!)
-private val FG_X_FRACTIONS = floatArrayOf(0.06f, 0.93f, 0.11f, 0.89f, 0.24f, 0.76f, 0.04f, 0.95f)
-private val FG_Y_OFFSETS = floatArrayOf(0.08f, 0.22f, 0.48f, 0.61f, 0.78f, 0.35f, 0.86f, 0.90f)
-private val FG_SPEEDS = intArrayOf(1, 2, 1, 1, 2, 1, 2, 1)
+private val FG_X_FRACTIONS = floatArrayOf(0.06f, 0.93f, 0.11f, 0.89f, 0.24f, 0.76f)
+private val FG_Y_OFFSETS = floatArrayOf(0.08f, 0.22f, 0.48f, 0.61f, 0.78f, 0.35f)
+private val FG_SPEEDS = intArrayOf(1, 2, 1, 1, 2, 1)
 
 private class CachedRoofTree(
     val lower: Path,
@@ -345,10 +345,10 @@ fun ItvSeasonalCalendarBanner(
                 }
             }
             .padding(
-                start = 16.dp,
-                end = 16.dp,
-                top = if (activeSeason == SeasonThemeMode.OFF) 16.dp else 14.dp,
-                bottom = if (activeSeason == SeasonThemeMode.WINTER) 16.dp else 12.dp
+                start = 14.dp,
+                end = 14.dp,
+                top = 8.dp,
+                bottom = if (activeSeason == SeasonThemeMode.WINTER) 10.dp else 8.dp
             ),
         content = content
     )
@@ -367,9 +367,9 @@ fun ItvSeasonalForegroundOverlay(
     if (activeSeason == SeasonThemeMode.OFF) return
 
     val isDark = LocalDarkTheme.current
-    val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 50L)
+    val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 125L)
 
-    // Dedicated hardware RenderNode isolates 20fps (0fps during scroll) foreground specks from scrolling content below
+    // Dedicated hardware RenderNode isolates 8fps (0fps during touch/scroll) foreground specks from content below
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -379,10 +379,8 @@ fun ItvSeasonalForegroundOverlay(
                 val h = size.height
                 val dp1 = 1.dp.toPx()
                 val twoPi = (2.0 * PI).toFloat()
-                val rimStroke = Stroke(0.8f * dp1)
 
-                val snowCol = (if (isDark) Color(0xFFEAF6FF) else Color(0xFFFFFFFF)).copy(alpha = 0.58f)
-                val rimCol = (if (isDark) Color(0xFF9AC2DC) else Color(0xFF7D93A6)).copy(alpha = 0.32f)
+                val snowCol = (if (isDark) Color(0xFFEAF6FF) else Color(0xFFFFFFFF)).copy(alpha = 0.62f)
                 val pinkCol = (if (isDark) Color(0xFFE8A4BA) else Color(0xFFF39CB7)).copy(alpha = 0.48f)
                 val leafCols = arrayOf(
                     Color(0xFFD96432).copy(alpha = 0.44f),
@@ -414,7 +412,6 @@ fun ItvSeasonalForegroundOverlay(
                                 val py = prog * (h + 24f * dp1) - 12f * dp1
                                 val r = (2.6f + (i % 3) * 0.9f) * dp1
                                 drawCircle(snowCol, r, Offset(px, py))
-                                drawCircle(rimCol, r, Offset(px, py), style = rimStroke)
                             }
                         }
                         SeasonThemeMode.SPRING -> {
@@ -481,7 +478,7 @@ fun ItvCharacterSeasonalStageBackdrop(
     val inkColor = ItvInkBorder
 
     val stageTimeMsState: State<Long> = if (activeSeason == SeasonThemeMode.WINTER || activeSeason == SeasonThemeMode.SUMMER) {
-        rememberThrottledSeasonalTimeMs(frameIntervalMs = 66L)
+        rememberThrottledSeasonalTimeMs(frameIntervalMs = 125L)
     } else {
         remember { mutableLongStateOf(1300L) }
     }
@@ -489,6 +486,7 @@ fun ItvCharacterSeasonalStageBackdrop(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer()
             .drawWithCache {
                 val w = size.width
                 val h = size.height

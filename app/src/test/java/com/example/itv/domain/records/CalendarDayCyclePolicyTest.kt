@@ -491,4 +491,81 @@ class CalendarDayCyclePolicyTest {
         assertEquals(30.0, postOnly.weightedMinutes, 0.001)
         assertEquals(50, postOnly.weightedPercent)
     }
+
+    @Test
+    fun `dynamic all-nighter cutoff and ongoing sleep guard protect weekend late sleepers past noon`() {
+        val saturday = LocalDate.of(2026, 11, 21)
+        val sunday = LocalDate.of(2026, 11, 22)
+        val noSleepYet = ResolvedNightSleep()
+
+        // Habitual late weekend sleeper (avg 04:00 ~ 11:30 wake) -> cutoff extends to 15:30
+        val lateSleeperRef = HabitualSleepReference(
+            avgStartMinute = 4 * 60,
+            avgEndMinute = 11 * 60 + 30,
+            avgDurationMinutes = 450L,
+            sampleCount = 4
+        )
+        assertEquals(
+            LocalTime.of(15, 30),
+            CalendarDayCyclePolicy.resolveAllNighterFinalizeCutoff(lateSleeperRef)
+        )
+        assertFalse(
+            "Late sleeper at 12:30 must NOT be finalized as all-nighter yet",
+            CalendarDayCyclePolicy.isDateFinalized(
+                date = saturday,
+                today = sunday,
+                nowTime = LocalTime.of(12, 30),
+                nightSleep = noSleepYet,
+                isDateStamped = false,
+                habitualReference = lateSleeperRef
+            )
+        )
+        assertTrue(
+            "Once past dynamic 15:30 cutoff without ongoing sleep, finalize safely",
+            CalendarDayCyclePolicy.isDateFinalized(
+                date = saturday,
+                today = sunday,
+                nowTime = LocalTime.of(15, 35),
+                nightSleep = noSleepYet,
+                isDateStamped = false,
+                habitualReference = lateSleeperRef
+            )
+        )
+
+        // Even for a normal sleeper (avg 07:30 wake -> cutoff 13:00), an active >= 2h ongoing sleep at 13:15 stays IN_PROGRESS
+        val normalSleeperRef = HabitualSleepReference(
+            avgStartMinute = 23 * 60 + 30,
+            avgEndMinute = 7 * 60 + 30,
+            avgDurationMinutes = 480L,
+            sampleCount = 5
+        )
+        assertEquals(
+            LocalTime.of(13, 0),
+            CalendarDayCyclePolicy.resolveAllNighterFinalizeCutoff(normalSleeperRef)
+        )
+        assertFalse(
+            "Actively sleeping user (>= 2h screen off) at 13:15 must NOT be finalized as all-nighter",
+            CalendarDayCyclePolicy.isDateFinalized(
+                date = saturday,
+                today = sunday,
+                nowTime = LocalTime.of(13, 15),
+                nightSleep = noSleepYet,
+                isDateStamped = false,
+                habitualReference = normalSleeperRef,
+                hasOngoingSleepOver2Hours = true
+            )
+        )
+        assertTrue(
+            "Hard cap at 16:00 prevents permanent deadlock even if screen stays off all day",
+            CalendarDayCyclePolicy.isDateFinalized(
+                date = saturday,
+                today = sunday,
+                nowTime = LocalTime.of(16, 0),
+                nightSleep = noSleepYet,
+                isDateStamped = false,
+                habitualReference = normalSleeperRef,
+                hasOngoingSleepOver2Hours = true
+            )
+        )
+    }
 }

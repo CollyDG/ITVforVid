@@ -76,6 +76,154 @@ internal enum class StreakProtectionSource {
     POINTS
 }
 
+/**
+ * 연속 건강 스트릭 마일스톤 정의.
+ * 추후 달성 일수(requiredDays)나 보상 수치는 [StreakRewardConfig.MILESTONES]에서 한 번에 수정할 수 있습니다.
+ */
+internal data class StreakMilestoneSpec(
+    val requiredDays: Int,
+    val title: String,
+    val badgeEmoji: String,
+    val rewardExp: Long,
+    val rewardPoints: Long,
+    val bonusShields: Int
+)
+
+/**
+ * 아침 스탬프(해맑음·웃음)가 찍힐 때 함께 지급되는 데일리 연속 보너스.
+ */
+internal data class DailyStreakBonusSpec(
+    val exp: Long,
+    val points: Long
+)
+
+/**
+ * 연속 스트릭 일수에 따른 시각적 불꽃 단계 & 칭호.
+ */
+internal enum class StreakFlameStage(
+    val minDays: Int,
+    val emoji: String,
+    val label: String
+) {
+    NONE(0, "🐾", "첫 스트릭 대기"),
+    SPARK(1, "🔥", "작은 불씨"),
+    WARM(3, "🔥", "작심삼일 돌파"),
+    GOLDEN(7, "✨", "일주일 리듬"),
+    BLUE(14, "💠", "습관 정착기"),
+    CROWN(30, "👑", "건강 마스터")
+}
+
+/**
+ * 아침 스탬프 확정 시 자동 지급된 연속 스트릭 보상 결과 (데일리 보너스 + 신규 달성 마일스톤 합산).
+ */
+internal data class StampStreakGrantResult(
+    val date: LocalDate,
+    val tier: DailyHealthTier,
+    val resultingStreak: Int,
+    val dailyBonusExp: Long,
+    val dailyBonusPoints: Long,
+    val unlockedMilestones: List<StreakMilestoneSpec>,
+    val totalExpGained: Long,
+    val totalPointsGained: Long,
+    val shieldsGained: Int,
+    val overflowShieldBonusPoints: Long,
+    val didLevelUp: Boolean,
+    val newLevel: Int
+)
+
+/**
+ * 연속 스트릭 보상/마일스톤 중앙 설정.
+ * 날짜(일수)나 보상 값을 추후 변경할 때 이 객체만 수정하면 도메인·저장소·UI 전체에 일괄 반영됩니다.
+ */
+internal object StreakRewardConfig {
+    val MILESTONES: List<StreakMilestoneSpec> = listOf(
+        StreakMilestoneSpec(
+            requiredDays = 3,
+            title = "작심삼일 돌파",
+            badgeEmoji = "🔥",
+            rewardExp = 50L,
+            rewardPoints = 80L,
+            bonusShields = 0
+        ),
+        StreakMilestoneSpec(
+            requiredDays = 7,
+            title = "첫 주 리듬 완성",
+            badgeEmoji = "✨",
+            rewardExp = 100L,
+            rewardPoints = 150L,
+            bonusShields = 1
+        ),
+        StreakMilestoneSpec(
+            requiredDays = 14,
+            title = "습관 정착기",
+            badgeEmoji = "💠",
+            rewardExp = 180L,
+            rewardPoints = 300L,
+            bonusShields = 1
+        ),
+        StreakMilestoneSpec(
+            requiredDays = 30,
+            title = "한 달 마스터",
+            badgeEmoji = "👑",
+            rewardExp = 350L,
+            rewardPoints = 600L,
+            bonusShields = 1
+        ),
+        StreakMilestoneSpec(
+            requiredDays = 60,
+            title = "두 달의 기적",
+            badgeEmoji = "🌟",
+            rewardExp = 500L,
+            rewardPoints = 900L,
+            bonusShields = 1
+        ),
+        StreakMilestoneSpec(
+            requiredDays = 100,
+            title = "백일 레전드",
+            badgeEmoji = "🏆",
+            rewardExp = 800L,
+            rewardPoints = 1500L,
+            bonusShields = 1
+        )
+    )
+
+    fun flameStageFor(currentStreak: Int): StreakFlameStage = when {
+        currentStreak >= StreakFlameStage.CROWN.minDays -> StreakFlameStage.CROWN
+        currentStreak >= StreakFlameStage.BLUE.minDays -> StreakFlameStage.BLUE
+        currentStreak >= StreakFlameStage.GOLDEN.minDays -> StreakFlameStage.GOLDEN
+        currentStreak >= StreakFlameStage.WARM.minDays -> StreakFlameStage.WARM
+        currentStreak >= StreakFlameStage.SPARK.minDays -> StreakFlameStage.SPARK
+        else -> StreakFlameStage.NONE
+    }
+
+    fun dailyStampBonusFor(streakDay: Int, tier: DailyHealthTier): DailyStreakBonusSpec {
+        if (streakDay <= 0 || !CalendarStreakPolicy.isPositiveStamp(tier)) {
+            return DailyStreakBonusSpec(exp = 0L, points = 0L)
+        }
+        val tierExp = if (tier == DailyHealthTier.GOLD) 15L else 10L
+        val streakPoints = when {
+            streakDay >= 30 -> 35L
+            streakDay >= 14 -> 30L
+            streakDay >= 7 -> 20L
+            streakDay >= 3 -> 15L
+            else -> 10L
+        }
+        return DailyStreakBonusSpec(exp = tierExp, points = streakPoints)
+    }
+
+    fun nextMilestoneSpecAfter(currentStreak: Int): StreakMilestoneSpec? =
+        MILESTONES.firstOrNull { it.requiredDays > currentStreak }
+}
+
+internal data class StreakRewardPayoutPlan(
+    val dailyBonus: DailyStreakBonusSpec,
+    val unlockedMilestones: List<StreakMilestoneSpec>,
+    val totalExp: Long,
+    val totalPoints: Long,
+    val shieldsGained: Int,
+    val overflowShieldBonusPoints: Long
+)
+
 internal data class CalendarStreakSummary(
     val currentStreak: Int,
     val bestStreak: Int,
@@ -88,16 +236,80 @@ internal data class CalendarStreakSummary(
 )
 
 /**
+ * 캘린더 날짜 셀에 연속 스트릭 연결 띠와 불꽃(🔥) 배지를 그리기 위한 순수 시각 메타데이터.
+ */
+internal data class CalendarDayStreakVisual(
+    val date: LocalDate,
+    val runLength: Int,
+    val dayIndexInRun: Int,
+    val isCurrentActiveRun: Boolean,
+    val isShieldBridge: Boolean,
+    val hasRibbon: Boolean,
+    val connectsLeft: Boolean,
+    val connectsRight: Boolean,
+    val showFlameBadge: Boolean,
+    val isMilestoneDay: Boolean,
+    val flameStage: StreakFlameStage
+)
+
+/**
  * 월간 건강 스탬프 카운터(해맑음 + 웃음) 및 연속 건강 스트릭·보호권 계산 정책 (순수 도메인 로직)
  */
 internal object CalendarStreakPolicy {
     const val MAX_STREAK_SHIELDS = 2
     const val SHIELD_COST_POINTS = 150L
     const val OVERFLOW_SHIELD_BONUS_POINTS = 100L
-    val STREAK_MILESTONES = listOf(3, 7, 14, 30, 60, 100)
+    val STREAK_MILESTONES: List<Int>
+        get() = StreakRewardConfig.MILESTONES.map { it.requiredDays }
 
     fun isPositiveStamp(tier: DailyHealthTier?): Boolean =
         tier == DailyHealthTier.GOLD || tier == DailyHealthTier.SILVER
+
+    /**
+     * 현재 연속 스트릭에 도달했지만 아직 수령하지 않은 마일스톤 목록을 오름차순으로 반환합니다.
+     * (일부러 스트릭을 끊고 낮은 마일스톤을 반복 수령하는 어뷰징을 막기 위해 최초 달성 1회만 지급)
+     */
+    fun findNewlyUnlockedMilestones(
+        currentStreak: Int,
+        claimedMilestones: Set<Int>
+    ): List<StreakMilestoneSpec> {
+        if (currentStreak <= 0) return emptyList()
+        return StreakRewardConfig.MILESTONES.filter { spec ->
+            spec.requiredDays <= currentStreak && spec.requiredDays !in claimedMilestones
+        }
+    }
+
+    /**
+     * 아침 스탬프 확정 시 지급할 데일리 연속 보너스 + 신규 마일스톤 보상 + 보호권 초과 환산 포인트를 계산합니다.
+     */
+    fun computeStampStreakPayout(
+        resultingStreak: Int,
+        tier: DailyHealthTier,
+        currentShields: Int,
+        claimedMilestones: Set<Int>
+    ): StreakRewardPayoutPlan {
+        val dailyBonus = StreakRewardConfig.dailyStampBonusFor(resultingStreak, tier)
+        val unlocked = findNewlyUnlockedMilestones(resultingStreak, claimedMilestones)
+
+        val milestoneExp = unlocked.sumOf { it.rewardExp }
+        val milestonePoints = unlocked.sumOf { it.rewardPoints }
+        val rawBonusShields = unlocked.sumOf { it.bonusShields }
+
+        val safeShields = currentShields.coerceIn(0, MAX_STREAK_SHIELDS)
+        val shieldRoom = (MAX_STREAK_SHIELDS - safeShields).coerceAtLeast(0)
+        val shieldsGained = rawBonusShields.coerceAtMost(shieldRoom)
+        val overflowShields = (rawBonusShields - shieldsGained).coerceAtLeast(0)
+        val overflowBonusPoints = overflowShields * OVERFLOW_SHIELD_BONUS_POINTS
+
+        return StreakRewardPayoutPlan(
+            dailyBonus = dailyBonus,
+            unlockedMilestones = unlocked,
+            totalExp = dailyBonus.exp + milestoneExp,
+            totalPoints = dailyBonus.points + milestonePoints + overflowBonusPoints,
+            shieldsGained = shieldsGained,
+            overflowShieldBonusPoints = overflowBonusPoints
+        )
+    }
 
     fun evaluateMonthlyCounter(
         yearMonth: YearMonth,
@@ -268,5 +480,163 @@ internal object CalendarStreakPolicy {
             cursor = cursor.plusDays(1)
         }
         return best
+    }
+
+    /**
+     * 특정 월([viewMonth])의 각 날짜에 표시할 연속 스트릭 연결 띠 및 불꽃(🔥) 배지 정보를 계산합니다.
+     *
+     * - 현재 진행 중인 스트릭 구간은 선명하게 강조(`isCurrentActiveRun = true`)되며, 1일차에도 불꽃을 표시합니다.
+     * - 과거에 달성했던 2일 이상 연속 구간도 은은한 연결 띠(`isCurrentActiveRun = false`)와 끝점/마일스톤 불꽃으로 표시합니다.
+     * - 일요일/토요일 또는 월 경계에서는 연결 띠를 끊고 둥근 끝 캡으로 마감해 7열 달력 행에서 깔끔하게 보이도록 합니다.
+     */
+    fun computeCalendarStreakVisuals(
+        viewMonth: YearMonth,
+        dayTiers: Map<LocalDate, DailyHealthTier>,
+        today: LocalDate,
+        protectedDates: Set<LocalDate>
+    ): Map<LocalDate, CalendarDayStreakVisual> {
+        val monthStart = viewMonth.atDay(1)
+        val monthEnd = viewMonth.atEndOfMonth()
+
+        // 현재 진행 중인 스트릭의 기준일과 포함 날짜 집합 계산
+        val todayTier = dayTiers[today]
+        val yesterday = today.minusDays(1)
+        val yesterdayTier = dayTiers[yesterday]
+        val anchorDate = when {
+            isPositiveStamp(todayTier) -> today
+            yesterdayTier == DailyHealthTier.IN_PROGRESS -> today.minusDays(2)
+            else -> yesterday
+        }
+        val activeRunDates = mutableSetOf<LocalDate>()
+        val (activePositiveCount, _) = walkBackwardStreak(
+            startDate = anchorDate,
+            dayTiers = dayTiers,
+            protectedDates = protectedDates
+        )
+        if (activePositiveCount > 0) {
+            var cur = anchorDate
+            var steps = 0
+            while (steps < 365) {
+                val t = dayTiers[cur]
+                if (isPositiveStamp(t) || cur in protectedDates) {
+                    activeRunDates += cur
+                    cur = cur.minusDays(1)
+                } else {
+                    break
+                }
+                steps++
+            }
+        }
+
+        // 월 경계를 넘어가는 연속 스트릭의 정확한 일차 계산을 위해 전후 여유 구간까지 스캔
+        val allKnownDates = dayTiers.keys + protectedDates
+        val earliestKnown = allKnownDates.minOrNull()
+        val scanStart = listOfNotNull(earliestKnown, monthStart.minusDays(120)).maxOrNull()
+            ?.let { if (it.isBefore(monthStart)) it else monthStart }
+            ?: monthStart
+        val scanEnd = maxOf(monthEnd.plusDays(14), today)
+
+        val milestoneSet = STREAK_MILESTONES.toSet()
+        val result = mutableMapOf<LocalDate, CalendarDayStreakVisual>()
+
+        data class RunEntry(val date: LocalDate, val positiveIndex: Int, val isShieldBridge: Boolean)
+
+        val currentRunEntries = mutableListOf<RunEntry>()
+        var runningPositive = 0
+
+        fun flushRun() {
+            if (currentRunEntries.isEmpty() || runningPositive <= 0) {
+                currentRunEntries.clear()
+                runningPositive = 0
+                return
+            }
+            // 앞쪽에 붙은 의미 없는 보호 날짜 제거
+            while (currentRunEntries.isNotEmpty() && currentRunEntries.first().isShieldBridge) {
+                currentRunEntries.removeAt(0)
+            }
+            if (currentRunEntries.isEmpty()) {
+                runningPositive = 0
+                return
+            }
+
+            val isCurrentActive = currentRunEntries.any { it.date in activeRunDates }
+            val runTotalPositive = runningPositive
+            // 과거 단발(1일) 달성일은 표시하지 않음; 현재 진행 중인 1일차만 새 불꽃으로 표시
+            if (!isCurrentActive && runTotalPositive < 2) {
+                currentRunEntries.clear()
+                runningPositive = 0
+                return
+            }
+
+            val runDateSet = currentRunEntries.mapTo(HashSet()) { it.date }
+            val lastPositiveDate = currentRunEntries.lastOrNull { !it.isShieldBridge }?.date
+            val stage = StreakRewardConfig.flameStageFor(runTotalPositive)
+            val hasRibbon = currentRunEntries.size >= 2
+
+            for (entry in currentRunEntries) {
+                if (entry.date.isBefore(monthStart) || entry.date.isAfter(monthEnd)) continue
+                val d = entry.date
+                val prevSameRow = d.dayOfWeek != java.time.DayOfWeek.SUNDAY &&
+                    d.dayOfMonth > 1 &&
+                    d.minusDays(1) in runDateSet
+                val nextSameRow = d.dayOfWeek != java.time.DayOfWeek.SATURDAY &&
+                    d.dayOfMonth < viewMonth.lengthOfMonth() &&
+                    d.plusDays(1) in runDateSet
+
+                val isMilestone = !entry.isShieldBridge && entry.positiveIndex in milestoneSet
+                val isRunTip = !entry.isShieldBridge && d == lastPositiveDate
+                // 한 연속 구간당 마지막(또는 현재 최신) 달성일에만 불꽃 배지를 표시해 달력이 깔끔하게 읽히도록 함
+                val showFlame = isRunTip
+
+                result[d] = CalendarDayStreakVisual(
+                    date = d,
+                    runLength = runTotalPositive,
+                    dayIndexInRun = entry.positiveIndex,
+                    isCurrentActiveRun = isCurrentActive,
+                    isShieldBridge = entry.isShieldBridge,
+                    hasRibbon = hasRibbon,
+                    connectsLeft = hasRibbon && prevSameRow,
+                    connectsRight = hasRibbon && nextSameRow,
+                    showFlameBadge = showFlame,
+                    isMilestoneDay = isMilestone,
+                    flameStage = stage
+                )
+            }
+
+            currentRunEntries.clear()
+            runningPositive = 0
+        }
+
+        var cursor = scanStart
+        while (!cursor.isAfter(scanEnd)) {
+            val tier = dayTiers[cursor]
+            when {
+                isPositiveStamp(tier) -> {
+                    runningPositive++
+                    currentRunEntries += RunEntry(
+                        date = cursor,
+                        positiveIndex = runningPositive,
+                        isShieldBridge = false
+                    )
+                }
+                cursor in protectedDates && runningPositive > 0 -> {
+                    currentRunEntries += RunEntry(
+                        date = cursor,
+                        positiveIndex = 0,
+                        isShieldBridge = true
+                    )
+                }
+                tier == DailyHealthTier.IN_PROGRESS && cursor == today -> {
+                    // 오늘은 진행 중이므로 기존 연속 구간을 끊지 않고 마감만 보류
+                }
+                else -> {
+                    flushRun()
+                }
+            }
+            cursor = cursor.plusDays(1)
+        }
+        flushRun()
+
+        return result
     }
 }

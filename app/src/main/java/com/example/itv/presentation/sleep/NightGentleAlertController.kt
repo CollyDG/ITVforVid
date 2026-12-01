@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -23,12 +24,12 @@ import com.example.itv.R
 import com.example.itv.presentation.coaching.LongformDiagnosticHud
 
 /**
- * 게임 또는 롱폼 시청 중 개입 대기(유예) 상태에서 야간 연속 사용 예산(정규 30분, 테스트 30초)이
- * 초과되었을 때 화면 터치를 전혀 방해하지 않고 최상단에 2~3초간 나타났다 사라지는 비침해 배너 알림 컨트롤러.
+ * 게임·영상 시청 등 몰입 중 개입 대기(유예) 상태에서 화면과 터치를 전혀 방해하지 않고
+ * 최상단에 2.8~3초간 나타났다 사라지는 비침해 배너 알림 컨트롤러.
  *
- * 1. WindowManager FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE 로 게임 터치 100% 관통.
- * 2. HUD가 활성화되어 있다면 HUD 강아지 아이콘을 수면(눈감은 강아지) 모드로 전환.
- * 3. HUD가 없다면 최상단 얇은 배너만 띄우고 자동 소멸.
+ * 1. WindowManager FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE 로 게임·영상 터치 100% 관통.
+ * 2. 야간 연속 사용 예산 초과 시(switchHudToSleeping = true) HUD 강아지 아이콘을 수면 모드로 전환.
+ * 3. 주간/상시 개입 대기 배너(switchHudToSleeping = false)는 HUD의 5단계 표정을 유지한 채 최상단 배너만 표시.
  */
 @SuppressLint("StaticFieldLeak")
 object NightGentleAlertController {
@@ -44,6 +45,12 @@ object NightGentleAlertController {
     fun showGentleBanner(
         context: Context,
         isTestMode: Boolean,
+        customMessage: String? = null,
+        switchHudToSleeping: Boolean = true,
+        iconBitmap: Bitmap? = null,
+        iconResId: Int = R.drawable.itv_motion_sleep,
+        borderColorHex: String = "#77B197FC",
+        displayDurationMs: Long = 2800L,
         onDismissed: (() -> Unit)? = null
     ): Boolean {
         val appCtx = context.applicationContext
@@ -60,8 +67,8 @@ object NightGentleAlertController {
             bannerView = null
         }
 
-        // 1. HUD가 표시 중이라면 강아지 얼굴을 눈 감은 수면 모드로 전환
-        if (LongformDiagnosticHud.isShowing) {
+        // 1. 야간 수면 배너인 경우에만 HUD 강아지 얼굴을 눈 감은 수면 모드로 전환
+        if (switchHudToSleeping && LongformDiagnosticHud.isShowing) {
             LongformDiagnosticHud.setSleepingState(true)
         }
 
@@ -78,6 +85,8 @@ object NightGentleAlertController {
             clipToPadding = false
         }
 
+        val strokeColor = runCatching { Color.parseColor(borderColorHex) }
+            .getOrElse { Color.parseColor("#77B197FC") }
         val pillLayout = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -85,27 +94,31 @@ object NightGentleAlertController {
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#F214171E"))
                 cornerRadius = 20f * dp
-                setStroke(1.dp(), Color.parseColor("#77B197FC"))
+                setStroke(1.dp(), strokeColor)
             }
             elevation = 10f * dp
         }
 
-        // 아이콘: 눈 감은 강아지
-        val sleepIcon = ImageView(appCtx).apply {
+        // 아이콘: 커스텀 강아지 비트맵 우선, 없으면 기본 리소스(눈 감은 강아지)
+        val bannerIcon = ImageView(appCtx).apply {
             layoutParams = LinearLayout.LayoutParams(22.dp(), 22.dp()).apply {
                 rightMargin = 8.dp()
             }
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setImageResource(R.drawable.itv_motion_sleep)
+            if (iconBitmap != null) {
+                setImageBitmap(iconBitmap)
+            } else {
+                setImageResource(iconResId)
+            }
         }
-        pillLayout.addView(sleepIcon)
+        pillLayout.addView(bannerIcon)
 
-        // 안내 문구: 테스트 환경(30초) vs 정규 환경(30분)
+        // 안내 문구: 커스텀 문구 우선, 없으면 테스트 환경(30초) vs 정규 환경(30분)
         val bannerText = TextView(appCtx).apply {
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F1F3F5"))
-            text = if (isTestMode) {
+            text = customMessage ?: if (isTestMode) {
                 "🌙 취침 시간 30초 경과 · 이번 판/영상 끝나면 쉬어볼까요?"
             } else {
                 "🌙 취침 전 30분 연속 이용 중 · 이번 판/영상 끝나면 쉬어볼까요?"
@@ -142,7 +155,7 @@ object NightGentleAlertController {
                 .setInterpolator(DecelerateInterpolator())
                 .start()
 
-            // 2.8초간 표시 후 부드럽게 Fade-out 및 자동 제거
+            // 지정 시간 표시 후 부드럽게 Fade-out 및 자동 제거
             val runnable = Runnable {
                 bannerContainer.animate()
                     .alpha(0f)
@@ -165,7 +178,7 @@ object NightGentleAlertController {
                     .start()
             }
             dismissRunnable = runnable
-            mainHandler.postDelayed(runnable, 2800L)
+            mainHandler.postDelayed(runnable, displayDurationMs.coerceAtLeast(1500L))
             true
         } catch (e: Exception) {
             e.printStackTrace()

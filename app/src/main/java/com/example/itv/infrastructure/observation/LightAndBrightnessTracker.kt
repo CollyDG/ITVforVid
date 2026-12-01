@@ -32,14 +32,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
 enum class BedtimePhase {
-    ACTIVE_HOURS,   // 평소 취침 시간과 먼 일상 활동 시간대
-    APPROACHING,    // 평소 취침 시각 120분 이내 (취침 임박)
-    PAST_BEDTIME,   // 평소 취침 시각 경과 (심야 수면 시간대)
+    ACTIVE_HOURS,   // 기준 취침 시간과 먼 일상 활동 시간대
+    APPROACHING,    // 기준 취침 시각 60분 이내 (취침 임박)
+    PAST_BEDTIME,   // 기준 취침 시각 진입·경과 (심야 수면 시간대)
     UNKNOWN         // 추정 취침 시각 정보 없음
 }
 
@@ -90,8 +91,54 @@ data class AmbientSnapshot(
     val bedtimeScoreBreakdown: String = "",
     val hasWokenUpFromSleep: Boolean = false,
     val isLikelyShadowInLitRoom: Boolean = false,
-    val recentPeakLux: Float? = null
-)
+    val recentPeakLux: Float? = null,
+    val isEffectiveDarkRoom: Boolean? = null
+) {
+    /**
+     * Jev 개입 판단·사전 개입·취침 케어가 공통으로 참조하는 기준 취침 시각 거리(분).
+     * 권장 취침 시각이 산출되어 있으면 1순위로 우선 사용하고, 없을 때만 평소 추정 취침 시각을 폴백으로 사용합니다.
+     */
+    val effectiveBedtimeDistanceMinutes: Int?
+        get() = recommendedBedtimeDistanceMinutes ?: bedtimeDistanceMinutes
+
+    /**
+     * 전 모듈 통합 실질 암실 여부 (그림자 가드 + 주간 3lx / 야간 6lx / 취침·누움 8lx 적용).
+     * 테스트 등에서 [isEffectiveDarkRoom]이 명시되지 않은 경우 취침·누움 기준(≤8 lx)으로 안전 폴백합니다.
+     */
+    val effectiveDarkRoom: Boolean
+        get() = isEffectiveDarkRoom ?: (
+            !isOccluded && !isLikelyShadowInLitRoom && lux != null &&
+                lux <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.SHADOW_SAFE_DARK_LUX_BEDTIME
+            )
+
+    /** 현재 기준 취침 시각으로 권장 취침 시간대(구간)를 사용 중인지 여부 */
+    val isUsingRecommendedBedtime: Boolean
+        get() = recommendedBedtimeDistanceMinutes != null
+
+    /**
+     * 권장 취침 시간대 폭(분). 시작·종료 시각이 모두 있으면 실제 폭을 30~120분 범위로 산출하고,
+     * 없으면 기본 60분(7~8시간 수면 구간)을 반환합니다.
+     */
+    val recommendedBedtimeRangeMinutes: Int
+        get() {
+            val sh = recommendedBedtimeStartHour ?: return 60
+            val sm = recommendedBedtimeStartMinute ?: return 60
+            val eh = recommendedBedtimeEndHour ?: return 60
+            val em = recommendedBedtimeEndMinute ?: return 60
+            val diff = ((eh * 60 + em) - (sh * 60 + sm) + 1440) % 1440
+            return if (diff == 0) 60 else diff.coerceIn(30, 120)
+        }
+
+    /** 권장 취침 구간 표시 라벨 (예: "23:00~00:00") */
+    val recommendedBedtimeWindowLabel: String?
+        get() {
+            val sh = recommendedBedtimeStartHour ?: return null
+            val sm = recommendedBedtimeStartMinute ?: return null
+            val eh = recommendedBedtimeEndHour ?: return null
+            val em = recommendedBedtimeEndMinute ?: return null
+            return "%02d:%02d~%02d:%02d".format(sh, sm, eh, em)
+        }
+}
 
 data class EffectiveDarkRoomStatus(
     val isDark: Boolean,
@@ -100,7 +147,8 @@ data class EffectiveDarkRoomStatus(
     val isLyingDown: Boolean,
     val lux: Float?,
     val isOccluded: Boolean,
-    val recentPeakLux: Float?
+    val recentPeakLux: Float?,
+    val isEveningOrNight: Boolean = false
 )
 
 class LightAndBrightnessTracker(context: Context) : SensorEventListener {
@@ -206,6 +254,7 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
 
     @Volatile private var estimatedStartHour: Int? = null
     @Volatile private var estimatedStartMinute: Int? = null
+    @Volatile private var cachedHabitualRef: com.example.itv.domain.records.HabitualSleepReference? = null
     @Volatile private var recommendedStartHour: Int? = null
     @Volatile private var recommendedStartMinute: Int? = null
     @Volatile private var recommendedEndHour: Int? = null
@@ -339,10 +388,29 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                     com.example.itv.composition.queryNightReport(appContext, 30)
                 } catch (_: Exception) { null }
 
+                val zone = nightReport?.zone ?: ZoneId.systemDefault()
+                val nowZdt = ZonedDateTime.now(zone)
+                val weeklyProfile = com.example.itv.domain.records.SleepSummaryPolicy.estimateWeeklySleepProfile(
+                    confirmations = confirmations,
+                    candidates = nightReport?.candidates.orEmpty(),
+                    zone = zone
+                )
+                val habitualRef = com.example.itv.domain.records.SleepPlausibilityPolicy.referenceForWakeDate(
+                    wakeDate = today,
+                    weeklyProfile = weeklyProfile
+                )
+                cachedHabitualRef = habitualRef
+
                 // Sync completed sleep (>= 3h) into SleepWakeCycleStore so post-wake morning usage
-                // never gets misclassified as "취침 +448분 지연" even after process restarts.
+                // never gets misclassified as "취침 +448분 지연" even after process restarts,
+                // while rejecting premature early-night / evening non-use gaps (e.g. 19:30~01:00).
                 val todayConf = confirmations[today.toString()]
-                if (todayConf != null && todayConf.choice == "SLEEP" &&
+                if (todayConf != null && todayConf.choice == "NOT_SLEEP") {
+                    val prev = com.example.itv.infrastructure.sleep.SleepWakeCycleStore.getLastCompletedSleep(appContext)
+                    if (prev != null && Instant.ofEpochMilli(prev.sleepEndWallMs).atZone(zone).toLocalDate() == today) {
+                        com.example.itv.infrastructure.sleep.SleepWakeCycleStore.clear(appContext)
+                    }
+                } else if (todayConf != null && todayConf.choice == "SLEEP" &&
                     todayConf.startMs != null && todayConf.endMs != null
                 ) {
                     com.example.itv.infrastructure.sleep.SleepWakeCycleStore.recordWakeUp(
@@ -352,16 +420,35 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                         source = "CONFIRMATION"
                     )
                 } else {
-                    val latestSegment = (nightReport?.segments.orEmpty() + nightReport?.candidates.orEmpty())
-                        .filter { it.end != null && (it.end - it.start) >= com.example.itv.domain.sleep.SleepWakeCyclePolicy.MIN_SLEEP_CYCLE_MS }
-                        .maxByOrNull { it.end ?: 0L }
-                    if (latestSegment != null && latestSegment.end != null) {
-                        com.example.itv.infrastructure.sleep.SleepWakeCycleStore.recordWakeUp(
-                            context = appContext,
-                            sleepStartWallMs = latestSegment.start,
-                            sleepEndWallMs = latestSegment.end,
-                            source = "NIGHT_REPORT"
-                        )
+                    val todayCandidates = nightReport?.candidates.orEmpty().filter {
+                        it.wakeDate == today && it.end != null &&
+                            (it.end - it.start) >= com.example.itv.domain.sleep.SleepWakeCyclePolicy.MIN_SLEEP_CYCLE_MS
+                    }
+                    val mainTodaySeg = com.example.itv.domain.records.SleepPlausibilityPolicy.selectMainSegment(
+                        candidates = todayCandidates,
+                        zone = zone,
+                        reference = habitualRef
+                    ) ?: nightReport?.segments.orEmpty().firstOrNull {
+                        it.wakeDate == today && it.end != null &&
+                            (it.end - it.start) >= com.example.itv.domain.sleep.SleepWakeCyclePolicy.MIN_SLEEP_CYCLE_MS
+                    }
+                    if (mainTodaySeg != null && mainTodaySeg.end != null) {
+                        val endHour = Instant.ofEpochMilli(mainTodaySeg.end).atZone(zone).hour
+                        val isPremature = endHour >= 18 ||
+                            com.example.itv.domain.records.SleepPlausibilityPolicy.isPrematureAutoWakeup(
+                                segment = mainTodaySeg,
+                                zone = zone,
+                                nowTime = nowZdt.toLocalTime(),
+                                reference = habitualRef
+                            )
+                        if (!isPremature) {
+                            com.example.itv.infrastructure.sleep.SleepWakeCycleStore.recordWakeUp(
+                                context = appContext,
+                                sleepStartWallMs = mainTodaySeg.start,
+                                sleepEndWallMs = mainTodaySeg.end,
+                                source = "NIGHT_REPORT"
+                            )
+                        }
                     }
                 }
                 lastEstimateLoadDate = today
@@ -376,16 +463,10 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                 var recEndM: Int? = null
                 var src = "기본값 (23:30)"
 
-                val zone = nightReport?.zone ?: ZoneId.systemDefault()
-                val weeklyProfile = com.example.itv.domain.records.SleepSummaryPolicy.estimateWeeklySleepProfile(
-                    confirmations = confirmations,
-                    candidates = nightReport?.candidates.orEmpty(),
-                    zone = zone
-                )
                 val adaptiveTarget = weeklyProfile?.let {
                     com.example.itv.domain.records.SleepSummaryPolicy.getAdaptiveBedtimeTarget(
                         weeklyProfile = it,
-                        now = ZonedDateTime.now(zone)
+                        now = nowZdt
                     )
                 }
 
@@ -464,7 +545,34 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
         sleepStartWallMs: Long,
         sleepEndWallMs: Long,
         source: String = "LIVE_WAKE"
-    ) {
+    ): Boolean {
+        val isUserConfirmed = source == "CONFIRMATION" || source == "PRE_STAMP_CONFIRM"
+        if (!isUserConfirmed) {
+            val zone = ZoneId.systemDefault()
+            val endZdt = Instant.ofEpochMilli(sleepEndWallMs).atZone(zone)
+            val nowZdt = ZonedDateTime.now(zone)
+            val targetBedtimeMin = (estimatedStartHour ?: 23) * 60 + (estimatedStartMinute ?: 30)
+            val isNighttimeBedtime = targetBedtimeMin >= 18 * 60 || targetBedtimeMin < 6 * 60
+            if (isNighttimeBedtime) {
+                if (endZdt.hour >= 18) return false
+                val seg = com.example.itv.domain.records.NightSegment(
+                    wakeDate = endZdt.toLocalDate(),
+                    start = sleepStartWallMs,
+                    end = sleepEndWallMs,
+                    minutes = (sleepEndWallMs - sleepStartWallMs).coerceAtLeast(0L) / 60_000.0,
+                    briefWakeCount = 0
+                )
+                if (com.example.itv.domain.records.SleepPlausibilityPolicy.isPrematureAutoWakeup(
+                        segment = seg,
+                        zone = zone,
+                        nowTime = nowZdt.toLocalTime(),
+                        reference = cachedHabitualRef
+                    )
+                ) {
+                    return false
+                }
+            }
+        }
         val updated = com.example.itv.infrastructure.sleep.SleepWakeCycleStore.recordWakeUp(
             context = appContext,
             sleepStartWallMs = sleepStartWallMs,
@@ -477,6 +585,7 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
         if (updated) {
             loadBedtimeEstimates()
         }
+        return true
     }
 
     private fun onScreenOff() {
@@ -617,7 +726,7 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
         val maxRange = proximitySensor?.maximumRange ?: 5f
         val isNearNow = prox != null && (prox < maxRange || prox == 0f)
         val isOccluded = if (prox != null) {
-            isNearNow && (prox <= 1.0f || lux == null || lux <= 10f)
+            com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isProximityOccluded(isNearNow, lux)
         } else {
             snap.isOccluded
         }
@@ -626,13 +735,17 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                 snap.bedtimePhase == BedtimePhase.PAST_BEDTIME
             )
         val isLyingDown = snap.posture == com.example.itv.domain.coaching.UserPosture.LYING_DOWN
+        val isEveningOrNight = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEveningOrNightHour(
+            java.time.LocalTime.now().hour
+        )
         val assessment = shadowGuard.evaluate(
             nowMs = nowElapsedMs,
             currentLux = lux,
             isOccluded = isOccluded,
             isBedtimeWindow = isBedtimeWindow,
             isLyingDown = isLyingDown,
-            isTestMode = isTestMode
+            isTestMode = isTestMode,
+            isEveningOrNight = isEveningOrNight
         )
         val isDark = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEffectiveDarkRoom(
             ambientLux = lux,
@@ -640,7 +753,8 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
             isLikelyShadow = assessment.isLikelyShadowInLitRoom,
             isBedtimeWindow = isBedtimeWindow,
             isLyingDown = isLyingDown,
-            isTestMode = isTestMode
+            isTestMode = isTestMode,
+            isEveningOrNight = isEveningOrNight
         )
         return EffectiveDarkRoomStatus(
             isDark = isDark,
@@ -649,7 +763,8 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
             isLyingDown = isLyingDown,
             lux = lux,
             isOccluded = isOccluded,
-            recentPeakLux = assessment.recentPeakLux
+            recentPeakLux = assessment.recentPeakLux,
+            isEveningOrNight = isEveningOrNight
         )
     }
 
@@ -806,7 +921,7 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                 val prox = currentProximity
                 val maxRange = proximitySensor?.maximumRange ?: 5f
                 val isNearNow = prox != null && (prox < maxRange || prox == 0f)
-                val isOccludedNow = isNearNow && (nextLux == null || nextLux <= 10f)
+                val isOccludedNow = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isProximityOccluded(isNearNow, nextLux)
                 shadowGuard.record(now, nextLux, isOccludedNow)
                 checkFacedownProgress(now)
                 immediate = prevLux == null
@@ -952,7 +1067,7 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
 
         val maxRange = proximitySensor?.maximumRange ?: 5f
         val isNear = proximity != null && (proximity < maxRange || proximity == 0f)
-        val isOccluded = isNear && (lux == null || lux <= 10f)
+        val isOccluded = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isProximityOccluded(isNear, lux)
 
         val isBrightAmbient = lux != null && lux > 150f
         val isVeryBrightAmbient = lux != null && lux > 1000f
@@ -969,12 +1084,15 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
         val m = estimatedStartMinute
         val hasBedtime = h != null && m != null
         val targetMinuteOfDay = if (hasBedtime) (h!! * 60 + m!!) else (23 * 60 + 30)
+        val isLastSleepConfirmed = lastSleep?.source == "CONFIRMATION" || lastSleep?.source == "PRE_STAMP_CONFIRM"
         val estResolved = com.example.itv.domain.sleep.SleepWakeCyclePolicy.resolveEffectiveBedtimeDistance(
             nowWallMs = nowWallMs,
             targetMinuteOfDay = targetMinuteOfDay,
             zone = zone,
             lastSleepEndWallMs = lastSleep?.sleepEndWallMs,
-            lastSleepDurationMs = lastSleep?.durationMs
+            lastSleepDurationMs = lastSleep?.durationMs,
+            lastSleepStartWallMs = lastSleep?.sleepStartWallMs,
+            isUserConfirmed = isLastSleepConfirmed
         )
         val diffMinutes = estResolved.effectiveDiffMinutes
 
@@ -988,19 +1106,24 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                 targetMinuteOfDay = recStartH * 60 + recStartM,
                 zone = zone,
                 lastSleepEndWallMs = lastSleep?.sleepEndWallMs,
-                lastSleepDurationMs = lastSleep?.durationMs
+                lastSleepDurationMs = lastSleep?.durationMs,
+                lastSleepStartWallMs = lastSleep?.sleepStartWallMs,
+                isUserConfirmed = isLastSleepConfirmed
             )
         } else {
             null
         }
         val recDiffMinutes = recResolved?.effectiveDiffMinutes
         val hasWokenUp = estResolved.hasWokenUpForCycle || (recResolved?.hasWokenUpForCycle == true)
+        val hasRecommendedBedtime = recStartH != null && recStartM != null && recDiffMinutes != null
+        val hasActiveBedtime = hasRecommendedBedtime || hasBedtime
+        val effectiveBedtimeDiffMinutes = recDiffMinutes ?: diffMinutes
 
         val bedtimePhase = when {
-            !hasBedtime -> BedtimePhase.UNKNOWN
+            !hasActiveBedtime -> BedtimePhase.UNKNOWN
             hasWokenUp -> BedtimePhase.ACTIVE_HOURS
-            diffMinutes in -60..-1 -> BedtimePhase.APPROACHING // 취침 1시간 이내(60분)만 임박으로 인정 (2시간 전 등 먼 시간대는 일상 활동)
-            diffMinutes in 0..com.example.itv.domain.sleep.SleepWakeCyclePolicy.MAX_POST_BEDTIME_MINUTES -> BedtimePhase.PAST_BEDTIME
+            effectiveBedtimeDiffMinutes in -60..-1 -> BedtimePhase.APPROACHING // 기준 취침 1시간 이내(60분)만 임박으로 인정 (2시간 전 등 먼 시간대는 일상 활동)
+            effectiveBedtimeDiffMinutes in 0..com.example.itv.domain.sleep.SleepWakeCyclePolicy.MAX_POST_BEDTIME_MINUTES -> BedtimePhase.PAST_BEDTIME
             else -> BedtimePhase.ACTIVE_HOURS
         }
 
@@ -1010,13 +1133,17 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
         )
         val isBedtimeTimeWindow = bedtimePhase == BedtimePhase.APPROACHING || bedtimePhase == BedtimePhase.PAST_BEDTIME
         val isLyingDown = posture == com.example.itv.domain.coaching.UserPosture.LYING_DOWN
+        val isEveningOrNight = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEveningOrNightHour(
+            java.time.LocalTime.now().hour
+        )
         val shadowAssessment = shadowGuard.evaluate(
             nowMs = nowElapsedForShadow,
             currentLux = lux,
             isOccluded = isOccluded,
             isBedtimeWindow = isBedtimeTimeWindow,
             isLyingDown = isLyingDown,
-            isTestMode = false
+            isTestMode = false,
+            isEveningOrNight = isEveningOrNight
         )
         val isLikelyShadow = shadowAssessment.isLikelyShadowInLitRoom
         val isDarkAmbient = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isEffectiveDarkRoom(
@@ -1025,21 +1152,51 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
             isLikelyShadow = isLikelyShadow,
             isBedtimeWindow = isBedtimeTimeWindow,
             isLyingDown = isLyingDown,
-            isTestMode = false
+            isTestMode = false,
+            isEveningOrNight = isEveningOrNight
         )
 
-        val bedtimeText = if (hasBedtime) "%02d:%02d".format(h, m) else "23:30(기준)"
+        val recRangeWidth = if (hasRecommendedBedtime && recEndH != null && recEndM != null) {
+            val diff = ((recEndH * 60 + recEndM) - (recStartH!! * 60 + recStartM!!) + 1440) % 1440
+            if (diff == 0) 60 else diff.coerceIn(30, 120)
+        } else {
+            60
+        }
+        val isInRecommendedWindow = hasRecommendedBedtime && effectiveBedtimeDiffMinutes in 0 until recRangeWidth
+        val bedtimeKindLabel = if (hasRecommendedBedtime) "권장 취침 시간대" else "평소 추정 취침 시각"
+        val bedtimeShortLabel = if (hasRecommendedBedtime) "권장 취침" else "평소 취침"
+        val bedtimeText = when {
+            hasRecommendedBedtime && recEndH != null && recEndM != null ->
+                "%02d:%02d~%02d:%02d".format(recStartH, recStartM, recEndH, recEndM)
+            hasRecommendedBedtime -> "%02d:%02d".format(recStartH, recStartM)
+            hasBedtime -> "%02d:%02d".format(h, m)
+            else -> "23:30(기준)"
+        }
         val bedtimeDistanceText = when {
-            diffMinutes < 0 -> {
-                val remTotal = -diffMinutes
+            effectiveBedtimeDiffMinutes < 0 -> {
+                val remTotal = -effectiveBedtimeDiffMinutes
                 val remH = remTotal / 60
                 val remM = remTotal % 60
                 if (remH > 0) "${remH}시간 ${remM}분 전" else "${remM}분 전"
             }
-            diffMinutes == 0 -> "지금이 취침 시각"
+            isInRecommendedWindow -> {
+                val remToEnd = recRangeWidth - effectiveBedtimeDiffMinutes
+                "권장 구간 중 (마감 ${remToEnd}분 전)"
+            }
+            hasRecommendedBedtime -> {
+                val pastEnd = effectiveBedtimeDiffMinutes - recRangeWidth
+                if (pastEnd <= 0) {
+                    "권장 마감 시각"
+                } else {
+                    val passedH = pastEnd / 60
+                    val passedM = pastEnd % 60
+                    if (passedH > 0) "마감 후 ${passedH}시간 ${passedM}분 경과" else "마감 후 ${passedM}분 경과"
+                }
+            }
+            effectiveBedtimeDiffMinutes == 0 -> "지금이 취침 시각"
             else -> {
-                val passedH = diffMinutes / 60
-                val passedM = diffMinutes % 60
+                val passedH = effectiveBedtimeDiffMinutes / 60
+                val passedM = effectiveBedtimeDiffMinutes % 60
                 if (passedH > 0) "${passedH}시간 ${passedM}분 경과" else "${passedM}분 경과"
             }
         }
@@ -1048,9 +1205,9 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
             // [CASE 0] 상단 센서 가림 (물체/손/침구류 차단)
             isOccluded -> {
                 val detail = if (bedtimePhase == BedtimePhase.PAST_BEDTIME || bedtimePhase == BedtimePhase.APPROACHING) {
-                    "취침 시간대(평소 취침 $bedtimeText, $bedtimeDistanceText)에 근접 센서(${proximity}cm)와 조도 센서가 동시에 가려져 있습니다. 스마트폰이 침대/이불에 엎어져 있거나 손으로 상단을 덮고 있을 가능성이 높습니다."
+                    "취침 시간대($bedtimeShortLabel $bedtimeText, $bedtimeDistanceText)에 근접 센서(${proximity}cm)와 조도 센서가 동시에 가려져 있습니다. 스마트폰이 침대/이불에 엎어져 있거나 손으로 상단을 덮고 있을 가능성이 높습니다."
                 } else {
-                    "활동 시간대(평소 취침 ${bedtimeText}까지 $bedtimeDistanceText)이나 근접 센서가 근접 상태(${proximity}cm)이고 조도가 극도로 낮습니다(${lux?.toInt() ?: 0} lux). 손이나 물체에 의해 상단 센서가 가려져 있을 가능성이 높습니다."
+                    "활동 시간대($bedtimeShortLabel ${bedtimeText}까지 $bedtimeDistanceText)이나 근접 센서가 근접 상태(${proximity}cm)이고 조도가 극도로 낮습니다(${lux?.toInt() ?: 0} lux). 손이나 물체에 의해 상단 센서가 가려져 있을 가능성이 높습니다."
                 }
                 Triple(
                     UserEnvironmentState.SENSOR_OCCLUDED,
@@ -1064,16 +1221,19 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                 Triple(
                     UserEnvironmentState.UNKNOWN,
                     "조도 센서 대기 중",
-                    "센서 샘플링 대기 중이거나 측정값을 수신하는 중입니다. (평소 추정 취침: $bedtimeText)"
+                    "센서 샘플링 대기 중이거나 측정값을 수신하는 중입니다. ($bedtimeKindLabel: $bedtimeText)"
                 )
             }
 
-            // [CASE 1] 평소 추정 취침 시각과 가깝거나 그 이후 (APPROACHING 또는 PAST_BEDTIME)
+            // [CASE 1] 기준 취침 시각(권장 우선, 추정 폴백)과 가깝거나 그 이후 (APPROACHING 또는 PAST_BEDTIME)
             bedtimePhase == BedtimePhase.APPROACHING || bedtimePhase == BedtimePhase.PAST_BEDTIME -> {
-                val timePrefix = if (bedtimePhase == BedtimePhase.PAST_BEDTIME) {
-                    "평소 추정 취침 시각($bedtimeText)을 $bedtimeDistanceText 넘긴 심야 시간대입니다."
-                } else {
-                    "평소 추정 취침 시각($bedtimeText)이 ${bedtimeDistanceText}으로 임박한 취침 준비 시간대입니다."
+                val timePrefix = when {
+                    isInRecommendedWindow ->
+                        "$bedtimeKindLabel($bedtimeText) 안에 들어온 시간대입니다 ($bedtimeDistanceText)."
+                    bedtimePhase == BedtimePhase.PAST_BEDTIME ->
+                        "$bedtimeKindLabel($bedtimeText)을 $bedtimeDistanceText 넘긴 심야 시간대입니다."
+                    else ->
+                        "$bedtimeKindLabel($bedtimeText)이 ${bedtimeDistanceText}으로 임박한 취침 준비 시간대입니다."
                 }
 
                 when {
@@ -1104,7 +1264,7 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                         Triple(
                             state,
                             "실내 조명·그림자 감지 (암실 오판정 방지)",
-                            "$timePrefix 현재 조도(${lux.toInt()} lux)는 낮지만 최근 3분 내 실내 조명($peakTxt)이 감지되어 머리·그늘 가림으로 판단하고 암실 개입을 보류 중입니다."
+                            "$timePrefix 현재 조도(${lux.toInt()} lux)는 낮지만 최근 10분 내 실내 조명($peakTxt)이 감지되어 머리·그늘 가림으로 판단하고 암실 개입을 보류 중입니다."
                         )
                     }
                     // 1-4. 조명 켜짐 (취침 시간대이나 실내 불을 켜두고 활동 중)
@@ -1128,12 +1288,12 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                 }
             }
 
-            // [CASE 2] 평소 추정 취침 시각과 멀 때 (ACTIVE_HOURS)
+            // [CASE 2] 기준 취침 시각과 멀 때 (ACTIVE_HOURS)
             else -> {
-                val timePrefix = if (diffMinutes < 0) {
-                    "평소 추정 취침 시각($bedtimeText)까지 아직 $bedtimeDistanceText 남아있는 일상 활동 시간대입니다."
+                val timePrefix = if (effectiveBedtimeDiffMinutes < 0) {
+                    "$bedtimeKindLabel($bedtimeText)까지 아직 $bedtimeDistanceText 남아있는 일상 활동 시간대입니다."
                 } else {
-                    "평소 추정 취침 시각($bedtimeText)으로부터 $bedtimeDistanceText 지난 일상 활동 시간대입니다."
+                    "$bedtimeKindLabel($bedtimeText)으로부터 $bedtimeDistanceText 지난 일상 활동 시간대입니다."
                 }
 
                 when {
@@ -1240,20 +1400,16 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
             else -> {}
         }
 
-        // 2) 암실/조도 (최대 30점): 그림자가 아닌 실질 암실 환경에서만 가점
+        // 2) 암실/조도 (최대 30점): 그림자가 아닌 실질 암실(취침·누움 ≤ 8 lx) 환경에서만 가점
         if (lux != null && isDarkAmbient && !isLikelyShadow) {
             when {
                 lux <= 3f -> {
                     score += 30
                     breakdownList.add("완전암실(+30)")
                 }
-                lux <= 10f -> {
+                lux <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.SHADOW_SAFE_DARK_LUX_BEDTIME -> {
                     score += 25
                     breakdownList.add("어두운방(+25)")
-                }
-                lux <= 12f -> {
-                    score += 18
-                    breakdownList.add("미약조명(+18)")
                 }
             }
         }
@@ -1323,7 +1479,8 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
             bedtimeScoreBreakdown = bedtimeScoreBreakdown,
             hasWokenUpFromSleep = hasWokenUp,
             isLikelyShadowInLitRoom = isLikelyShadow,
-            recentPeakLux = shadowAssessment.recentPeakLux
+            recentPeakLux = shadowAssessment.recentPeakLux,
+            isEffectiveDarkRoom = isDarkAmbient
         )
     }
 

@@ -34,6 +34,7 @@ open class WritingGuardService : AccessibilityService() {
     @Volatile private var dormantInfoApplied = false
     @Volatile private var lastOwnCheck = 0L
     @Volatile private var lastFullScanAt = 0L
+    @Volatile private var lastExternalWindowPkg: String? = null
     private val pendingScan = AtomicBoolean(false)
 
     private val eventScan = Runnable {
@@ -75,12 +76,18 @@ open class WritingGuardService : AccessibilityService() {
      *   writing protection, Reels/Shorts/Longform detection, and foreground app tracking.
      */
     private fun applyServiceInfo(inOwnApp: Boolean) {
-        if (dormantInfoApplied == inOwnApp && serviceInfo != null) return
+        if (dormantInfoApplied == inOwnApp && serviceInfo != null) {
+            if (inOwnApp) onDormantModeAppliedListener?.invoke()
+            return
+        }
         try {
             val info = serviceInfo ?: return
             WritingGuardServiceInfoPolicy.configure(info, inOwnApp = inOwnApp)
             serviceInfo = info
             dormantInfoApplied = inOwnApp
+            if (inOwnApp) {
+                onDormantModeAppliedListener?.invoke()
+            }
         } catch (_: Exception) {
             // Ignore transient binder errors while service is connecting/unbinding
         }
@@ -106,6 +113,7 @@ open class WritingGuardService : AccessibilityService() {
             com.example.itv.infrastructure.observation.GeneralAppTracker.onObserve(this, packageName)
         }
         ownScreen = true
+        lastExternalWindowPkg = null
         result(true, "ITV 내부 화면 · 접근성 휴면 / 개입 보류")
         applyServiceInfoNowOrPost(inOwnApp = true)
     }
@@ -147,9 +155,12 @@ open class WritingGuardService : AccessibilityService() {
         if (pkg == packageName) {
             if (fromApplicationWindow || WritingGuard.inAppForeground) {
                 enterDormantOwnAppMode()
+            } else {
+                // rawPkg came from an ITV overlay (e.g., HUD/coaching bubble/mission card) on top of an external app:
+                // keep the existing external foreground package and refresh timestamps so the overlay never times out.
+                com.example.itv.infrastructure.jev.JevObservationHub.touchKeepAlive(packageName)
+                WritingGuard.checkedAt = SystemClock.elapsedRealtime()
             }
-            // Otherwise rawPkg came from an ITV overlay (e.g., HUD/coaching bubble) on top of an external app:
-            // do NOT overwrite JevObservationHub.foregroundPackage or enter dormant mode.
             return
         }
         com.example.itv.infrastructure.jev.JevObservationHub.foreground(pkg)
@@ -238,6 +249,25 @@ open class WritingGuardService : AccessibilityService() {
         }
 
         val now = SystemClock.elapsedRealtime()
+        val isDirectUserGesture = eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
+            (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                pkg != null &&
+                !com.example.itv.infrastructure.jev.JevObservationHub.isTransientSystemPackage(pkg) &&
+                pkg != lastExternalWindowPkg)
+
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            pkg != null &&
+            !com.example.itv.infrastructure.jev.JevObservationHub.isTransientSystemPackage(pkg)
+        ) {
+            lastExternalWindowPkg = pkg
+        }
+
+        if (isDirectUserGesture) {
+            com.example.itv.presentation.coaching.CoachingMonitorService.notifyDirectUserInteraction(now)
+        }
+
         val isActiveInteraction = eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
             eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
@@ -281,9 +311,13 @@ open class WritingGuardService : AccessibilityService() {
     }
 
     private fun result(block: Boolean, reason: String) {
+        val changed = WritingGuard.blocked != block || WritingGuard.reason != reason
         WritingGuard.reason = reason
         WritingGuard.blocked = block
         WritingGuard.checkedAt = SystemClock.elapsedRealtime()
+        if (changed) {
+            com.example.itv.presentation.coaching.CoachingMonitorService.notifyAccessibilityContextChanged()
+        }
     }
 
     private fun inspect() {
@@ -401,6 +435,14 @@ open class WritingGuardService : AccessibilityService() {
     companion object {
         @Volatile
         var activeInstance: AccessibilityService? = null
+
+        /**
+         * Invoked on the main thread right after [WritingGuardService] transitions to own-app
+         * dormant mode (`feedbackType = 0`) so active Compose views can drop stale cached
+         * `enabledServices` lists immediately without reflection.
+         */
+        @Volatile
+        var onDormantModeAppliedListener: (() -> Unit)? = null
 
         fun onAppForegroundChanged(inForeground: Boolean) {
             val service = activeInstance as? WritingGuardService ?: return

@@ -10,7 +10,8 @@ internal class RecordService(private val source: RecordSource) {
         now: Long,
         zone: ZoneId,
         finalizeActiveWake: Boolean = false,
-        fallbackLiveSleep: Pair<Long, Long>? = null
+        fallbackLiveSleep: Pair<Long, Long>? = null,
+        passiveEpisodes: List<com.example.itv.domain.sleep.PassiveSleepEpisode> = emptyList()
     ): NightReport {
         source.requireUsagePermission()
         return calculateNightReport(
@@ -19,7 +20,8 @@ internal class RecordService(private val source: RecordSource) {
             zone = zone,
             now = now,
             finalizeActiveWake = finalizeActiveWake,
-            fallbackLiveSleep = fallbackLiveSleep
+            fallbackLiveSleep = fallbackLiveSleep,
+            passiveEpisodes = passiveEpisodes
         )
     }
     fun usageReport(days: Int, targetDate: LocalDate?, now: Long, zone: ZoneId): Report {

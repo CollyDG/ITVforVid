@@ -21,13 +21,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -42,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.createBitmap
+import com.example.itv.composition.AuthComposition
 import com.example.itv.composition.queryNightReport
 import com.example.itv.composition.queryUsageReport
 import com.example.itv.domain.records.AppHourUsage
@@ -50,10 +56,14 @@ import com.example.itv.domain.records.DailyHealthTier
 import com.example.itv.domain.records.HealthAxisScore
 import com.example.itv.domain.records.NightReport
 import com.example.itv.domain.records.Report
+import com.example.itv.domain.reward.CalendarDayStreakVisual
 import com.example.itv.domain.reward.CalendarStreakPolicy
 import com.example.itv.domain.reward.ChestClaimStatus
+import com.example.itv.domain.reward.StampStreakGrantResult
+import com.example.itv.domain.reward.StreakFlameStage
 import com.example.itv.infrastructure.reward.CalendarRewardStore
 import com.example.itv.infrastructure.reward.UserRewardStore
+import com.example.itv.infrastructure.social.FriendStreakRepository
 import com.example.itv.infrastructure.storage.AccountDataBoundaryStore
 import com.example.itv.infrastructure.storage.CalendarHealthLoader
 import com.example.itv.infrastructure.storage.CalendarMonthHealthBundle
@@ -258,6 +268,8 @@ internal fun TestCalendarRecordsScreen(
     val userRewardFlow by UserRewardStore.rewardState.collectAsState()
     val userReward = userRewardFlow ?: remember(context) { UserRewardStore.getReward(context) }
     var chestOpeningRequest by remember { mutableStateOf<ChestOpeningRequest?>(null) }
+    var localRitualStreakGrant by remember { mutableStateOf<StampStreakGrantResult?>(null) }
+    var localMilestoneCelebration by remember { mutableStateOf<StampStreakGrantResult?>(null) }
 
     LaunchedEffect(monthBundle, today) {
         val bundle = monthBundle ?: return@LaunchedEffect
@@ -295,6 +307,21 @@ internal fun TestCalendarRecordsScreen(
             availablePoints = userReward.currentPoints,
             persistedBestStreak = rewardSnapshot.bestStreak,
             todayProjectedTier = monthBundle?.assessments?.get(today)?.projectedTier
+        )
+    }
+    var showStreakDetailDialog by remember { mutableStateOf(false) }
+
+    // 캘린더 셀별 연속 스트릭 연결 띠 + 최신일/마일스톤 불꽃(🔥) 메타데이터
+    val calendarStreakVisuals = remember(viewMonth, rewardSnapshot.recentDayTiers, rewardSnapshot.protectedDates, monthBundle, today) {
+        val mergedTiers = rewardSnapshot.recentDayTiers.toMutableMap()
+        monthBundle?.assessments?.forEach { (date, assessment) ->
+            mergedTiers[date] = assessment.tier
+        }
+        CalendarStreakPolicy.computeCalendarStreakVisuals(
+            viewMonth = viewMonth,
+            dayTiers = mergedTiers,
+            today = today,
+            protectedDates = rewardSnapshot.protectedDates
         )
     }
 
@@ -371,7 +398,8 @@ internal fun TestCalendarRecordsScreen(
                 viewMonth = viewMonth,
                 todayReport = todayRep,
                 existingNightReport = nightRep,
-                stampedDates = stampedDates
+                stampedDates = stampedDates,
+                forceRefresh = calendarReloadVersion > 0
             )
         } catch (_: Exception) {
             if (monthBundle == null) monthBundle = null
@@ -445,6 +473,7 @@ internal fun TestCalendarRecordsScreen(
                         headline = assessment.headline,
                         isMorningAuto = false,
                         isTestPreview = false,
+                        isReplay = true,
                         character = DailyStampPrefs.getSelectedCharacter(context),
                         sourceCellBounds = resolveCellBounds(assessment.date)
                     )
@@ -462,19 +491,19 @@ internal fun TestCalendarRecordsScreen(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // 1. Header ("건강 사용 캘린더" centered across full width, `?` anchored on far right)
         item(key = "header_title", contentType = "header_title") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 32.dp)
+                    .heightIn(min = 28.dp)
             ) {
                 Text(
                     text = "건강 사용 캘린더",
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = CardInk,
                     textAlign = TextAlign.Center,
@@ -486,34 +515,43 @@ internal fun TestCalendarRecordsScreen(
                     containerColor = if (isDark) Color(0xFF28362B) else Color.White,
                     borderColor = ItvInkBorder,
                     shadowColor = ItvInkShadow,
-                    borderWidth = 1.6.dp,
+                    borderWidth = 1.5.dp,
                     shadowOffsetX = 1.dp,
                     shadowOffsetY = 2.dp,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .size(34.dp)
+                        .size(28.dp)
                 ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("?", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = ItvGreen)
+                        Text("?", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ItvGreen)
                     }
                 }
             }
         }
 
-        // 2. Calendar Card with Roof-Top Seasonal Accent + Two-Tier Postcard Header + 5-Tier Stamps
+        // 2. Compact One-Line Streak Bar (tap for full milestone & protection detail popup)
+        item(key = "health_stamp_streak_bar", contentType = "health_stamp_streak_bar") {
+            HealthStampCompactStreakBar(
+                streakSummary = streakSummary,
+                shieldCount = rewardSnapshot.streakShieldCount,
+                onClick = { showStreakDetailDialog = true }
+            )
+        }
+
+        // 3. Calendar Card with Roof-Top Seasonal Accent + Two-Tier Postcard Header + 5-Tier Stamps
         item(key = "calendar_card", contentType = "calendar_card") {
             Column(modifier = Modifier.fillMaxWidth()) {
                 ItvSeasonalRoofTopAccent(modifier = Modifier.padding(horizontal = 4.dp))
                 ItvTactileCard(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(22.dp),
                     containerColor = ItvCardSurface,
                     contentColor = CardInk,
                     borderColor = ItvInkBorder,
                     shadowColor = ItvInkShadow,
                     borderWidth = 2.dp,
                     shadowOffsetX = 2.dp,
-                    shadowOffsetY = 4.dp
+                    shadowOffsetY = 3.5.dp
                 ) {
                     // Top Tier: Seasonal Postcard Banner hosting ‹ Year-Month ›
                     ItvSeasonalCalendarBanner {
@@ -529,23 +567,23 @@ internal fun TestCalendarRecordsScreen(
                                     currentMonthStr = prev.toString()
                                     selectedDateStr = prev.atEndOfMonth().toString()
                                 },
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(32.dp),
                                 shape = CircleShape,
                                 containerColor = navBtnBg,
                                 borderColor = ItvInkBorder,
                                 shadowColor = ItvInkShadow,
-                                borderWidth = 1.5.dp,
+                                borderWidth = 1.4.dp,
                                 shadowOffsetX = 1.dp,
-                                shadowOffsetY = 2.dp
+                                shadowOffsetY = 1.8.dp
                             ) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("‹", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CardInk)
+                                    Text("‹", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CardInk)
                                 }
                             }
 
                             Text(
                                 text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = CardInk,
                                 textAlign = TextAlign.Center,
@@ -566,19 +604,19 @@ internal fun TestCalendarRecordsScreen(
                                     }
                                 },
                                 enabled = canGoNext,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(32.dp),
                                 shape = CircleShape,
                                 containerColor = if (canGoNext) navBtnBg else navBtnBg.copy(alpha = 0.45f),
                                 borderColor = if (canGoNext) ItvInkBorder else ItvLine,
                                 shadowColor = ItvInkShadow,
-                                borderWidth = 1.5.dp,
+                                borderWidth = 1.4.dp,
                                 shadowOffsetX = 1.dp,
-                                shadowOffsetY = 2.dp
+                                shadowOffsetY = 1.8.dp
                             ) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
                                         "›",
-                                        fontSize = 20.sp,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (canGoNext) CardInk else CardSubInk.copy(alpha = 0.45f)
                                     )
@@ -589,8 +627,8 @@ internal fun TestCalendarRecordsScreen(
 
                     // Bottom Tier: Crisp Pure-White Calendar Grid for 100% Stamp & Date Contrast
                     Column(
-                        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
 
                     // Inline Monthly Treasure Chest Progress Bar (replaces 6-tier text legend)
@@ -676,7 +714,7 @@ internal fun TestCalendarRecordsScreen(
                             modifier = Modifier.onPlaced { coords ->
                                 gridCoordsRef[0] = coords
                             },
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             for (rowIndex in 0 until rowsCount) {
                                 Row(
@@ -706,6 +744,7 @@ internal fun TestCalendarRecordsScreen(
                                                 isPendingStamp = isYesterdayPendingStamp,
                                                 isShieldProtected = date in rewardSnapshot.protectedDates,
                                                 isLiftedForRitual = activeRitualDate == date || localRitualRequest?.date == date,
+                                                streakVisual = calendarStreakVisuals[date],
                                                 preloadedOutlineBitmap = sharedOutlineBitmap,
                                                 onDayClick = onCalendarDayClick,
                                                 modifier = Modifier.weight(1f)
@@ -781,17 +820,19 @@ internal fun TestCalendarRecordsScreen(
                 }
             }
         }
+    }
 
-        // 3. Health Stamp Streak + Automatic Shield/Point Protection Card
-        item(key = "health_stamp_streak_card", contentType = "health_stamp_streak_card") {
-            HealthStampStreakCard(
-                streakSummary = streakSummary,
-                shieldCount = rewardSnapshot.streakShieldCount,
-                currentPoints = userReward.currentPoints,
-                lastAutoProtectedDate = rewardSnapshot.lastAutoProtectedDate,
-                lastAutoProtectionSource = rewardSnapshot.lastAutoProtectionSource
-            )
-        }
+    // Streak & Milestone Detail Dialog (opened from the one-line streak bar above calendar)
+    if (showStreakDetailDialog) {
+        HealthStampStreakDialog(
+            streakSummary = streakSummary,
+            shieldCount = rewardSnapshot.streakShieldCount,
+            currentPoints = userReward.currentPoints,
+            lastAutoProtectedDate = rewardSnapshot.lastAutoProtectedDate,
+            lastAutoProtectionSource = rewardSnapshot.lastAutoProtectionSource,
+            claimedMilestones = rewardSnapshot.claimedStreakMilestones,
+            onDismiss = { showStreakDetailDialog = false }
+        )
     }
 
     // Monthly Treasure Chest Opening Overlay (Puppy brings unique Bronze/Silver/Gold key in mouth!)
@@ -805,21 +846,65 @@ internal fun TestCalendarRecordsScreen(
 
     // Fallback local ritual overlay if hosted outside ItvMainScreen
     localRitualRequest?.let { req ->
+        val friendSyncNotified = remember(req) { mutableStateOf(false) }
+        fun commitLocalStampIfNeeded(): StampStreakGrantResult? {
+            if (!req.isTestPreview) {
+                markDateStamped(req.date)
+                if (!req.isReplay) {
+                    CalendarRewardStore.recordFinalizedStampTier(
+                        context = context,
+                        date = req.date,
+                        tier = req.tier,
+                        today = today
+                    )
+                    val granted = CalendarRewardStore.grantMorningStampStreakRewards(
+                        context = context,
+                        date = req.date,
+                        tier = req.tier,
+                        today = today
+                    )
+                    if (granted != null) {
+                        localRitualStreakGrant = granted
+                    }
+                    if (!friendSyncNotified.value) {
+                        friendSyncNotified.value = true
+                        scope.launch {
+                            FriendStreakRepository.notifyMorningStamp(
+                                context = context,
+                                currentUser = AuthComposition.authRepository.currentUser.value,
+                                date = req.date,
+                                tier = req.tier
+                            )
+                        }
+                    }
+                }
+            }
+            return localRitualStreakGrant
+        }
+
         DailyStampRitualOverlay(
             request = req,
             overlayRootBounds = localRootCoordsRef[0].liveBounds(),
             resolveCellBounds = ::resolveCellBounds,
+            streakGrantResult = localRitualStreakGrant,
             onStampCommitted = {
-                if (!req.isTestPreview) {
-                    markDateStamped(req.date)
-                }
+                commitLocalStampIfNeeded()
             },
             onFinished = {
-                if (!req.isTestPreview) {
-                    markDateStamped(req.date)
-                }
+                val grant = commitLocalStampIfNeeded()
                 localRitualRequest = null
+                localRitualStreakGrant = null
+                if (grant != null && grant.unlockedMilestones.isNotEmpty()) {
+                    localMilestoneCelebration = grant
+                }
             }
+        )
+    }
+
+    localMilestoneCelebration?.let { grant ->
+        StreakMilestoneCelebrationDialog(
+            grant = grant,
+            onDismiss = { localMilestoneCelebration = null }
         )
     }
     }
@@ -919,14 +1004,34 @@ private fun CalendarStampCell(
     isPendingStamp: Boolean,
     isShieldProtected: Boolean = false,
     isLiftedForRitual: Boolean = false,
+    streakVisual: CalendarDayStreakVisual? = null,
     preloadedOutlineBitmap: ImageBitmap? = null,
     onDayClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalDarkTheme.current
+    val hasRibbon = streakVisual?.hasRibbon == true
+
+    val ribbonBaseColor = remember(streakVisual?.flameStage, streakVisual?.isShieldBridge, isDark) {
+        when {
+            streakVisual == null -> Color.Transparent
+            streakVisual.isShieldBridge -> Color(0xFF3DA9BF)
+            else -> when (streakVisual.flameStage) {
+                StreakFlameStage.NONE, StreakFlameStage.SPARK, StreakFlameStage.WARM ->
+                    if (isDark) Color(0xFFF5A623) else Color(0xFFF59E0B)
+                StreakFlameStage.GOLDEN ->
+                    if (isDark) Color(0xFFFF8836) else Color(0xFFEA580C)
+                StreakFlameStage.BLUE ->
+                    if (isDark) Color(0xFF5CA9FF) else Color(0xFF2563EB)
+                StreakFlameStage.CROWN ->
+                    if (isDark) Color(0xFFC285FF) else Color(0xFF9E58D6)
+            }
+        }
+    }
 
     val cellBackground = when {
         isSelected -> ItvGreen
+        hasRibbon -> Color.Transparent
         hasData -> if (isDark) Color(0xFF26352C) else Color(0xFFF8F5EF)
         else -> Color.Transparent
     }
@@ -945,6 +1050,7 @@ private fun CalendarStampCell(
         isSelected -> 1.6.dp
         isPendingStamp -> 1.6.dp
         isToday -> 1.5.dp
+        hasRibbon -> 0.dp
         isShieldProtected -> 1.2.dp
         hasData -> 0.9.dp
         else -> 0.dp
@@ -953,6 +1059,7 @@ private fun CalendarStampCell(
         isSelected -> ItvGreen
         isPendingStamp -> Color(0xFFF59E0B)
         isToday -> ItvGreen
+        hasRibbon -> Color.Transparent
         isShieldProtected -> Color(0xFF3DA9BF)
         hasData -> if (isDark) Color(0xFF40594A) else Color(0xFFD6CEC0)
         else -> Color.Transparent
@@ -963,67 +1070,177 @@ private fun CalendarStampCell(
 
     Box(
         modifier = modifier
-            .padding(1.dp)
-            .height(68.dp)
-            .then(if (isLiftedForRitual) Modifier.graphicsLayer { alpha = 0.16f } else Modifier)
-            .clip(CalendarCellShape)
-            .then(if (cellBackground != Color.Transparent) Modifier.background(cellBackground) else Modifier)
-            .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, CalendarCellShape) else Modifier)
-            .clickable { onDayClick(day) }
-            .padding(horizontal = 1.dp)
+            .height(56.dp)
+            .drawBehind {
+                if (streakVisual == null || !streakVisual.hasRibbon) return@drawBehind
+                val active = streakVisual.isCurrentActiveRun
+                val fillAlpha = when {
+                    streakVisual.isShieldBridge -> if (active) (if (isDark) 0.28f else 0.20f) else (if (isDark) 0.14f else 0.10f)
+                    active -> if (isDark) 0.28f else 0.21f
+                    else -> if (isDark) 0.14f else 0.10f
+                }
+                val strokeAlpha = if (active) 0.70f else 0.30f
+                val leftInset = if (streakVisual.connectsLeft) 0f else 1.5.dp.toPx()
+                val rightInset = if (streakVisual.connectsRight) 0f else 1.5.dp.toPx()
+                val topY = 1.dp.toPx()
+                val bottomY = size.height - 1.dp.toPx()
+                val leftX = leftInset
+                val rightX = size.width - rightInset
+                val r = 10.dp.toPx()
+                val leftCorner = if (streakVisual.connectsLeft) CornerRadius.Zero else CornerRadius(r, r)
+                val rightCorner = if (streakVisual.connectsRight) CornerRadius.Zero else CornerRadius(r, r)
+
+                val ribbonPath = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = leftX,
+                            top = topY,
+                            right = rightX,
+                            bottom = bottomY,
+                            topLeftCornerRadius = leftCorner,
+                            topRightCornerRadius = rightCorner,
+                            bottomRightCornerRadius = rightCorner,
+                            bottomLeftCornerRadius = leftCorner
+                        )
+                    )
+                }
+                drawPath(path = ribbonPath, color = ribbonBaseColor.copy(alpha = fillAlpha))
+
+                // 연결되는 면에는 세로 경계선을 생략하고 위·아래와 둥근 끝 캡만 그려 하나의 매끄러운 띠로 완성
+                val strokePx = if (active) 1.25.dp.toPx() else 0.9.dp.toPx()
+                val strokeColor = ribbonBaseColor.copy(alpha = strokeAlpha)
+                val topStart = if (streakVisual.connectsLeft) leftX else leftX + r
+                val topEnd = if (streakVisual.connectsRight) rightX else rightX - r
+                drawLine(strokeColor, Offset(topStart, topY), Offset(topEnd, topY), strokeWidth = strokePx)
+                drawLine(strokeColor, Offset(topStart, bottomY), Offset(topEnd, bottomY), strokeWidth = strokePx)
+                if (!streakVisual.connectsLeft) {
+                    val leftCap = Path().apply {
+                        moveTo(leftX + r, topY)
+                        arcTo(
+                            rect = Rect(leftX, topY, leftX + r * 2f, topY + r * 2f),
+                            startAngleDegrees = 270f,
+                            sweepAngleDegrees = -90f,
+                            forceMoveTo = false
+                        )
+                        lineTo(leftX, bottomY - r)
+                        arcTo(
+                            rect = Rect(leftX, bottomY - r * 2f, leftX + r * 2f, bottomY),
+                            startAngleDegrees = 180f,
+                            sweepAngleDegrees = -90f,
+                            forceMoveTo = false
+                        )
+                    }
+                    drawPath(leftCap, color = strokeColor, style = Stroke(width = strokePx))
+                }
+                if (!streakVisual.connectsRight) {
+                    val rightCap = Path().apply {
+                        moveTo(rightX - r, topY)
+                        arcTo(
+                            rect = Rect(rightX - r * 2f, topY, rightX, topY + r * 2f),
+                            startAngleDegrees = 270f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false
+                        )
+                        lineTo(rightX, bottomY - r)
+                        arcTo(
+                            rect = Rect(rightX - r * 2f, bottomY - r * 2f, rightX, bottomY),
+                            startAngleDegrees = 0f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false
+                        )
+                    }
+                    drawPath(rightCap, color = strokeColor, style = Stroke(width = strokePx))
+                }
+            }
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(1.dp)
+                .then(if (isLiftedForRitual) Modifier.graphicsLayer { alpha = 0.16f } else Modifier)
+                .clip(CalendarCellShape)
+                .then(if (cellBackground != Color.Transparent) Modifier.background(cellBackground) else Modifier)
+                .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, CalendarCellShape) else Modifier)
+                .clickable { onDayClick(day) }
+                .padding(horizontal = 1.dp)
+        ) {
             Text(
                 text = day.toString(),
-                fontSize = 10.sp,
-                lineHeight = 11.sp,
+                fontSize = 9.5.sp,
+                lineHeight = 10.5.sp,
                 fontWeight = if (hasData || isSelected) FontWeight.Bold else FontWeight.Normal,
                 color = textColor,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 2.dp)
+                    .padding(top = 1.5.dp)
             )
             if (isShieldProtected) {
                 Text(
                     text = "🛡️",
-                    fontSize = 8.5.sp,
-                    lineHeight = 9.sp,
+                    fontSize = 8.sp,
+                    lineHeight = 8.5.sp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 1.dp, end = 1.dp)
                 )
+            } else if (streakVisual?.showFlameBadge == true) {
+                val badgeAlpha = if (streakVisual.isCurrentActiveRun) 1f else 0.62f
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 1.dp, end = 1.dp)
+                        .alpha(badgeAlpha)
+                        .then(
+                            if (streakVisual.isMilestoneDay) {
+                                Modifier
+                                    .size(13.dp)
+                                    .background(ribbonBaseColor.copy(alpha = 0.24f), CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "🔥",
+                        fontSize = if (streakVisual.isCurrentActiveRun) 8.5.sp else 7.5.sp,
+                        lineHeight = 9.sp
+                    )
+                }
             }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 2.dp),
+                    .padding(bottom = 1.5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 when {
                     isPendingStamp -> {
                         Text(
                             text = "🐾",
-                            fontSize = 20.sp,
+                            fontSize = 18.sp,
                             textAlign = TextAlign.Center
                         )
                     }
                     hasData -> {
                         DailyHealthStampBadge(
                             tier = tier,
-                            size = 41.dp,
+                            size = 35.dp,
                             onSelectedSurface = isSelected,
                             tiltDegrees = tilt,
                             preloadedOutlineBitmap = preloadedOutlineBitmap
                         )
                     }
                     else -> {
-                        Spacer(Modifier.height(41.dp))
+                        Spacer(Modifier.height(35.dp))
                     }
                 }
             }
         }
     }
+}
 
 @Composable
 private fun MonthlyStampTallyStrip(
@@ -1033,11 +1250,11 @@ private fun MonthlyStampTallyStrip(
     val isDark = LocalDarkTheme.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(13.dp),
         color = ItvInsetSurface,
         border = BorderStroke(0.9.dp, ItvLine.copy(alpha = if (isDark) 0.55f else 0.75f))
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

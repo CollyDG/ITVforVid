@@ -66,13 +66,19 @@ object SleepWakeCyclePolicy {
     /**
      * Returns `true` if a completed sleep cycle (>= 3 hours) ended in the current bedtime cycle
      * at or before [nowWallMs], meaning the user already slept and woke up.
+     *
+     * Automatically rejects evening non-use gaps (e.g. 19:00~23:30) and premature early-night
+     * wake-ups (e.g. 19:30~01:00 when still awake at 01:30 AM) unless explicitly confirmed by
+     * the user, preventing daytime/evening errands from disabling all nighttime bedtime coaching.
      */
     fun hasCompletedSleepForBedtimeCycle(
         nowWallMs: Long,
         targetMinuteOfDay: Int,
         zone: ZoneId,
         lastSleepEndWallMs: Long?,
-        lastSleepDurationMs: Long?
+        lastSleepDurationMs: Long?,
+        lastSleepStartWallMs: Long? = null,
+        isUserConfirmed: Boolean = false
     ): Boolean {
         if (lastSleepEndWallMs == null) return false
         if (lastSleepEndWallMs > nowWallMs + CLOCK_SKEW_TOLERANCE_MS) return false
@@ -89,7 +95,38 @@ object SleepWakeCyclePolicy {
         } else {
             anchorWallMs - PRE_BEDTIME_LOOKBACK_MS
         }
-        return lastSleepEndWallMs >= earliestValidWakeMs
+        if (lastSleepEndWallMs < earliestValidWakeMs) return false
+
+        // For standard nighttime sleepers (bedtime 18:00..05:59), reject unconfirmed evening/early-night
+        // non-use gaps so errands (e.g. 19:00~23:30 or 19:30~01:00) never disable tonight's coaching.
+        val isNighttimeBedtime = normTarget >= 18 * 60 || normTarget < 6 * 60
+        if (!isUserConfirmed && isNighttimeBedtime) {
+            val endZdt = Instant.ofEpochMilli(lastSleepEndWallMs).atZone(zone)
+            val wakeMin = endZdt.hour * 60 + endZdt.minute
+            // An unconfirmed non-use interval ending in the evening (18:00..23:59) is never a completed overnight sleep.
+            if (wakeMin >= 18 * 60) return false
+            if (lastSleepStartWallMs != null && lastSleepStartWallMs < lastSleepEndWallMs) {
+                val seg = com.example.itv.domain.records.NightSegment(
+                    wakeDate = endZdt.toLocalDate(),
+                    start = lastSleepStartWallMs,
+                    end = lastSleepEndWallMs,
+                    minutes = (lastSleepEndWallMs - lastSleepStartWallMs) / 60_000.0,
+                    briefWakeCount = 0
+                )
+                if (com.example.itv.domain.records.SleepPlausibilityPolicy.isPrematureAutoWakeup(
+                        segment = seg,
+                        zone = zone,
+                        nowTime = nowZdt.toLocalTime(),
+                        reference = null
+                    )
+                ) {
+                    return false
+                }
+            } else if (wakeMin < 4 * 60 + 30 && nowMin < 9 * 60) {
+                return false
+            }
+        }
+        return true
     }
 
     /**
@@ -103,7 +140,9 @@ object SleepWakeCyclePolicy {
         targetMinuteOfDay: Int,
         zone: ZoneId,
         lastSleepEndWallMs: Long?,
-        lastSleepDurationMs: Long?
+        lastSleepDurationMs: Long?,
+        lastSleepStartWallMs: Long? = null,
+        isUserConfirmed: Boolean = false
     ): EffectiveBedtimeDistance {
         val normTarget = ((targetMinuteOfDay % 1440) + 1440) % 1440
         val nowZdt = Instant.ofEpochMilli(nowWallMs).atZone(zone)
@@ -114,7 +153,9 @@ object SleepWakeCyclePolicy {
             targetMinuteOfDay = normTarget,
             zone = zone,
             lastSleepEndWallMs = lastSleepEndWallMs,
-            lastSleepDurationMs = lastSleepDurationMs
+            lastSleepDurationMs = lastSleepDurationMs,
+            lastSleepStartWallMs = lastSleepStartWallMs,
+            isUserConfirmed = isUserConfirmed
         )
         val effectiveDiff = if (woken) {
             // Yesterday's bedtime is over — count down negatively to tonight's bedtime.

@@ -132,9 +132,75 @@ class SleepWakeCyclePolicyTest {
             targetMinuteOfDay = bedtimeMin,
             zone = zone,
             lastSleepEndWallMs = sleepEnd,
-            lastSleepDurationMs = sleepEnd - sleepStart
+            lastSleepDurationMs = sleepEnd - sleepStart,
+            lastSleepStartWallMs = sleepStart
         )
         assertTrue(res.hasWokenUpForCycle)
         assertTrue("Effective diff should be negative countdown to next night", res.effectiveDiffMinutes < -60)
+    }
+
+    @Test
+    fun `evening errands 19_30 to 01_00 does NOT disable bedtime coaching at 01_30 AM`() {
+        val eveningDate = LocalDate.of(2026, 11, 25)
+        val nightDate = LocalDate.of(2026, 11, 26)
+        val bedtimeMin = 23 * 60 + 30 // 23:30
+
+        val errandsStart = wallMs(eveningDate, 19, 30)
+        val errandsEnd = wallMs(nightDate, 1, 0) // 5h30m non-use gap
+
+        val res = SleepWakeCyclePolicy.resolveEffectiveBedtimeDistance(
+            nowWallMs = wallMs(nightDate, 1, 30),
+            targetMinuteOfDay = bedtimeMin,
+            zone = zone,
+            lastSleepEndWallMs = errandsEnd,
+            lastSleepDurationMs = errandsEnd - errandsStart,
+            lastSleepStartWallMs = errandsStart,
+            isUserConfirmed = false
+        )
+        assertFalse("19:30~01:00 errands must NOT suppress nighttime bedtime coaching", res.hasWokenUpForCycle)
+        assertEquals(120, res.effectiveDiffMinutes)
+    }
+
+    @Test
+    fun `evening non-use 19_00 to 23_30 does NOT disable tonight bedtime coaching at 00_15 AM`() {
+        val eveningDate = LocalDate.of(2026, 11, 25)
+        val nightDate = LocalDate.of(2026, 11, 26)
+        val bedtimeMin = 23 * 60 + 30
+
+        val gapStart = wallMs(eveningDate, 19, 0)
+        val gapEnd = wallMs(eveningDate, 23, 30)
+
+        val res = SleepWakeCyclePolicy.resolveEffectiveBedtimeDistance(
+            nowWallMs = wallMs(nightDate, 0, 15),
+            targetMinuteOfDay = bedtimeMin,
+            zone = zone,
+            lastSleepEndWallMs = gapEnd,
+            lastSleepDurationMs = gapEnd - gapStart,
+            lastSleepStartWallMs = gapStart,
+            isUserConfirmed = false
+        )
+        assertFalse("19:00~23:30 evening gap must NOT suppress tonight's coaching", res.hasWokenUpForCycle)
+        assertEquals(45, res.effectiveDiffMinutes)
+    }
+
+    @Test
+    fun `explicitly user-confirmed early sleep DOES suppress bedtime coaching`() {
+        val eveningDate = LocalDate.of(2026, 11, 25)
+        val nightDate = LocalDate.of(2026, 11, 26)
+        val bedtimeMin = 23 * 60 + 30
+
+        val sleepStart = wallMs(eveningDate, 19, 30)
+        val sleepEnd = wallMs(nightDate, 1, 0)
+
+        val res = SleepWakeCyclePolicy.resolveEffectiveBedtimeDistance(
+            nowWallMs = wallMs(nightDate, 1, 30),
+            targetMinuteOfDay = bedtimeMin,
+            zone = zone,
+            lastSleepEndWallMs = sleepEnd,
+            lastSleepDurationMs = sleepEnd - sleepStart,
+            lastSleepStartWallMs = sleepStart,
+            isUserConfirmed = true
+        )
+        assertTrue("Explicit user confirmation must be respected", res.hasWokenUpForCycle)
     }
 }

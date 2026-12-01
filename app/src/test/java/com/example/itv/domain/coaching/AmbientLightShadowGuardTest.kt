@@ -75,23 +75,47 @@ class AmbientLightShadowGuardTest {
             ).isLikelyShadowInLitRoom
         )
 
-        // 일상/낮 시간대 비누움: 89초 시점은 그림자 의심, 90초 도달 시 실제 소등 확정
+        // 저녁·야간(20~07시) 비취침·비누움: 59초는 그림자 의심, 60초 도달 시 실제 소등 확정
         assertTrue(
             guard.evaluate(
-                nowMs = 10_000L + 89_000L,
+                nowMs = 10_000L + 59_000L,
                 currentLux = 2f,
                 isOccluded = false,
                 isBedtimeWindow = false,
-                isLyingDown = false
+                isLyingDown = false,
+                isEveningOrNight = true
             ).isLikelyShadowInLitRoom
         )
         assertFalse(
             guard.evaluate(
-                nowMs = 10_000L + 90_000L,
+                nowMs = 10_000L + 60_000L,
                 currentLux = 2f,
                 isOccluded = false,
                 isBedtimeWindow = false,
-                isLyingDown = false
+                isLyingDown = false,
+                isEveningOrNight = true
+            ).isLikelyShadowInLitRoom
+        )
+
+        // 주간(07~20시) 비누움: 179초 시점은 그림자 의심, 180초(3분) 도달 시 실제 소등 확정
+        assertTrue(
+            guard.evaluate(
+                nowMs = 10_000L + 179_000L,
+                currentLux = 2f,
+                isOccluded = false,
+                isBedtimeWindow = false,
+                isLyingDown = false,
+                isEveningOrNight = false
+            ).isLikelyShadowInLitRoom
+        )
+        assertFalse(
+            guard.evaluate(
+                nowMs = 10_000L + 180_000L,
+                currentLux = 2f,
+                isOccluded = false,
+                isBedtimeWindow = false,
+                isLyingDown = false,
+                isEveningOrNight = false
             ).isLikelyShadowInLitRoom
         )
 
@@ -119,10 +143,81 @@ class AmbientLightShadowGuardTest {
     }
 
     @Test
+    fun indirectIndoorLightAround28LuxAlsoProtectsAgainstShadowFor10Minutes() {
+        val guard = AmbientLightShadowGuard()
+        // 간접등 실내(28 lx >= 25 lx)에서 5초 사용 후 머리 그림자로 5 lx까지 급락
+        guard.record(nowMs = 0L, lux = 28f, isOccluded = false)
+        guard.record(nowMs = 5_000L, lux = 5f, isOccluded = false)
+
+        // 8분(480초) 동안 5 lx 그림자가 이어져도 10분 윈도우 안의 밝은 방 이력 + 3 lx 초과라 그림자로 계속 차단
+        val afterEightMinutes = guard.evaluate(
+            nowMs = 5_000L + 480_000L,
+            currentLux = 5f,
+            isOccluded = false,
+            isBedtimeWindow = false,
+            isLyingDown = false
+        )
+        assertTrue(afterEightMinutes.isLikelyShadowInLitRoom)
+        assertEquals(0L, afterEightMinutes.continuousDeepDarkMs)
+    }
+
+    @Test
+    fun brightScreenFaceReflectionAt5To6LuxConfirmsLightsOffAtNightButNotDaytime() {
+        val guard = AmbientLightShadowGuard()
+        guard.record(nowMs = 0L, lux = 180f, isOccluded = false)
+        // 방 불을 끈 뒤 밝은 화면을 얼굴 가까이 보아 반사광으로 5.5 lx가 유지되는 상황
+        guard.record(nowMs = 10_000L, lux = 5.5f, isOccluded = false)
+
+        // 1) 취침 전후·누운 자세: 45초 뒤 실제 소등으로 정상 확정
+        assertTrue(
+            guard.evaluate(
+                nowMs = 10_000L + 44_000L,
+                currentLux = 5.5f,
+                isOccluded = false,
+                isBedtimeWindow = true,
+                isLyingDown = true
+            ).isLikelyShadowInLitRoom
+        )
+        assertFalse(
+            guard.evaluate(
+                nowMs = 10_000L + 45_000L,
+                currentLux = 5.5f,
+                isOccluded = false,
+                isBedtimeWindow = true,
+                isLyingDown = true
+            ).isLikelyShadowInLitRoom
+        )
+
+        // 2) 야간(20~07시) 비누움: 60초 뒤 실제 소등 확정
+        assertFalse(
+            guard.evaluate(
+                nowMs = 10_000L + 60_000L,
+                currentLux = 5.5f,
+                isOccluded = false,
+                isBedtimeWindow = false,
+                isLyingDown = false,
+                isEveningOrNight = true
+            ).isLikelyShadowInLitRoom
+        )
+
+        // 3) 주간(07~20시) 비누움: 5.5 lx는 3 lx 초과 그림자 대역이므로 5분이 지나도 소등으로 오인하지 않음
+        val daytimeShadow = guard.evaluate(
+            nowMs = 10_000L + 300_000L,
+            currentLux = 5.5f,
+            isOccluded = false,
+            isBedtimeWindow = false,
+            isLyingDown = false,
+            isEveningOrNight = false
+        )
+        assertTrue(daytimeShadow.isLikelyShadowInLitRoom)
+        assertEquals(0L, daytimeShadow.continuousDeepDarkMs)
+    }
+
+    @Test
     fun midShadowLuxAround10NeverOverridesAsRealLightsOff() {
         val guard = AmbientLightShadowGuard()
         guard.record(nowMs = 0L, lux = 200f, isOccluded = false)
-        // 머리/책상 그림자로 10 lx 유지 (완전 소등 <= 5 lx가 아님)
+        // 머리/책상 그림자로 10 lx 유지 (야간 허용 상한 6 lx도 초과)
         guard.record(nowMs = 10_000L, lux = 10f, isOccluded = false)
 
         val afterTwoMinutes = guard.evaluate(
@@ -164,7 +259,7 @@ class AmbientLightShadowGuardTest {
         guard.record(nowMs = 0L, lux = 150f, isOccluded = false)
         guard.recordGap(nowMs = 10_000L)
 
-        // 1) 짧은 화면 꺼짐(10초 뒤) 후 머리 그림자(10 lx)로 켜면 최근 3분 내 10초 밝음이 유지되어 보호됨
+        // 1) 짧은 화면 꺼짐(10초 뒤) 후 머리 그림자(10 lx)로 켜면 최근 10분 내 10초 밝음이 유지되어 보호됨
         guard.record(nowMs = 20_000L, lux = 10f, isOccluded = false)
         assertTrue(
             guard.evaluate(
@@ -176,11 +271,11 @@ class AmbientLightShadowGuardTest {
             ).isLikelyShadowInLitRoom
         )
 
-        // 2) 다시 화면 끄고 10분 뒤 어두운 침실에서 켰을 때 과거 밝음이 10분간 이어진 것처럼 착각하지 않음
+        // 2) 다시 화면 끄고 12분 뒤 어두운 침실에서 켰을 때 과거 밝음이 이어진 것처럼 착각하지 않음
         guard.recordGap(nowMs = 25_000L)
-        guard.record(nowMs = 625_000L, lux = 2f, isOccluded = false)
+        guard.record(nowMs = 745_000L, lux = 2f, isOccluded = false)
         val afterLongSleep = guard.evaluate(
-            nowMs = 626_000L,
+            nowMs = 746_000L,
             currentLux = 2f,
             isOccluded = false,
             isBedtimeWindow = true,
@@ -194,9 +289,9 @@ class AmbientLightShadowGuardTest {
     fun ringBufferHandlesWrapAroundWithoutLosingRecentHistory() {
         val guard = AmbientLightShadowGuard()
         var t = 0L
-        // 64칸 용량을 크게 초과하는 150개 샘플 삽입
-        repeat(150) { idx ->
-            val lux = if (idx < 140) 200f else 12f
+        // 256칸 용량을 초과하는 300개 샘플 삽입
+        repeat(300) { idx ->
+            val lux = if (idx < 290) 200f else 12f
             guard.record(nowMs = t, lux = lux, isOccluded = false)
             t += 4_000L
         }

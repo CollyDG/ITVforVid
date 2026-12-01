@@ -34,6 +34,7 @@ class AmbientLightShadowGuard {
     private var lastRecordedLux: Float = Float.NaN
     private var lastRecordedAtMs: Long = Long.MIN_VALUE
     private var deepDarkSinceMs: Long = Long.MIN_VALUE
+    private var nightDeepDarkSinceMs: Long = Long.MIN_VALUE
 
     /**
      * 새 조도 샘플을 기록합니다. (O(1), 힙 할당 없음)
@@ -43,27 +44,34 @@ class AmbientLightShadowGuard {
             if (isOccluded || lux == null || !lux.isFinite() || lux < 0f) {
                 // 센서 가림(손/주머니/이불)은 실제 암실 소등으로 인정하지 않음
                 deepDarkSinceMs = Long.MIN_VALUE
+                nightDeepDarkSinceMs = Long.MIN_VALUE
                 return
             }
 
-            // 완전 암실(<= 5 lx) 연속 유지 시각 추적
+            // 1) 주간·비누움용 엄격 소등 기준(<= 3 lx, 허용 4 lx) 연속 유지 시각 추적
             if (lux <= DEEP_DARK_LUX) {
                 if (deepDarkSinceMs == Long.MIN_VALUE) {
                     deepDarkSinceMs = nowMs
                 }
-            } else if (lux >= DEEP_DARK_BREAK_LUX) {
-                // 20 lx 이상 빛이 한 번이라도 들어오면 소등 연속 유지 초기화
+            } else if (lux >= DEEP_DARK_BREAK_LUX || lux > SHADOW_SAFE_DEEP_TOLERANCE_LUX) {
                 deepDarkSinceMs = Long.MIN_VALUE
-            } else if (deepDarkSinceMs != Long.MIN_VALUE && lux > SHADOW_SAFE_DEEP_TOLERANCE_LUX) {
-                // 5~20 lx 구간(머리 그림자 대역)으로 올라오면 완전 소등 확신 타이머 초기화
-                deepDarkSinceMs = Long.MIN_VALUE
+            }
+
+            // 2) 취침 전후·누운 자세·야간용 소등 기준(<= 6 lx, 허용 7 lx — 밝은 화면 얼굴 반사광 4~6 lx 수용)
+            if (lux <= NIGHT_DEEP_DARK_LUX) {
+                if (nightDeepDarkSinceMs == Long.MIN_VALUE) {
+                    nightDeepDarkSinceMs = nowMs
+                }
+            } else if (lux >= DEEP_DARK_BREAK_LUX || lux > NIGHT_DEEP_TOLERANCE_LUX) {
+                nightDeepDarkSinceMs = Long.MIN_VALUE
             }
 
             // 링 버퍼 과밀 방지: 3초 이내 소폭 변동은 덮어쓰지 않고, 큰 변화(>= 15 lx) 또는 경계 교차는 최소 400ms 간격으로 기록
             val dt = if (lastRecordedAtMs == Long.MIN_VALUE) Long.MAX_VALUE else nowMs - lastRecordedAtMs
             val crossedBoundary = !lastRecordedLux.isNaN() && (
                 (lastRecordedLux < BRIGHT_ROOM_LUX) != (lux < BRIGHT_ROOM_LUX) ||
-                    (lastRecordedLux <= DEEP_DARK_LUX) != (lux <= DEEP_DARK_LUX)
+                    (lastRecordedLux <= DEEP_DARK_LUX) != (lux <= DEEP_DARK_LUX) ||
+                    (lastRecordedLux <= NIGHT_DEEP_DARK_LUX) != (lux <= NIGHT_DEEP_DARK_LUX)
                 )
             val significantJump = lastRecordedLux.isNaN() || abs(lux - lastRecordedLux) >= 15f
             val shouldAppend = count == 0 ||
@@ -84,6 +92,7 @@ class AmbientLightShadowGuard {
     fun recordGap(nowMs: Long) {
         synchronized(lock) {
             deepDarkSinceMs = Long.MIN_VALUE
+            nightDeepDarkSinceMs = Long.MIN_VALUE
             if (count > 0 && !lastRecordedLux.isNaN()) {
                 appendSample(nowMs, Float.NaN)
             }
@@ -101,7 +110,8 @@ class AmbientLightShadowGuard {
         isOccluded: Boolean,
         isBedtimeWindow: Boolean,
         isLyingDown: Boolean,
-        isTestMode: Boolean = false
+        isTestMode: Boolean = false,
+        isEveningOrNight: Boolean = false
     ): Assessment {
         synchronized(lock) {
             if (isOccluded || currentLux == null || !currentLux.isFinite() || currentLux < 0f) {
@@ -150,10 +160,19 @@ class AmbientLightShadowGuard {
                 peakLux = currentLux
             }
 
-            val continuousDeepDarkMs = if (currentLux <= DEEP_DARK_LUX && deepDarkSinceMs != Long.MIN_VALUE) {
-                (nowMs - deepDarkSinceMs).coerceAtLeast(0L)
+            val useNightReflectionTolerance = isTestMode || isBedtimeWindow || isLyingDown || isEveningOrNight
+            val continuousDeepDarkMs = if (useNightReflectionTolerance) {
+                if (currentLux <= NIGHT_DEEP_DARK_LUX && nightDeepDarkSinceMs != Long.MIN_VALUE) {
+                    (nowMs - nightDeepDarkSinceMs).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
             } else {
-                0L
+                if (currentLux <= DEEP_DARK_LUX && deepDarkSinceMs != Long.MIN_VALUE) {
+                    (nowMs - deepDarkSinceMs).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
             }
 
             // 현재 자체가 밝은 환경이면 그림자 가드 불필요
@@ -166,11 +185,12 @@ class AmbientLightShadowGuard {
                 )
             }
 
-            // 최근 3분 내 45 lx 이상 밝은 환경이 누적 3초 이상 관찰되었다면 "조명 켜진 방"으로 판단
+            // 최근 10분 내 25 lx 이상 실내/주간 밝기가 누적 3초 이상 관찰되었다면 "조명 켜진 방"으로 판단
             val recentlyLitRoom = brightHoldMs >= BRIGHT_CONFIRM_HOLD_MS
             val lightsOffOverrideMs = when {
                 isTestMode -> TEST_LIGHTS_OFF_OVERRIDE_MS
                 isBedtimeWindow || isLyingDown -> BEDTIME_LIGHTS_OFF_OVERRIDE_MS
+                isEveningOrNight -> EVENING_LIGHTS_OFF_OVERRIDE_MS
                 else -> DAYTIME_LIGHTS_OFF_OVERRIDE_MS
             }
             val confirmedRealLightsOff = continuousDeepDarkMs >= lightsOffOverrideMs
@@ -192,6 +212,7 @@ class AmbientLightShadowGuard {
             lastRecordedLux = Float.NaN
             lastRecordedAtMs = Long.MIN_VALUE
             deepDarkSinceMs = Long.MIN_VALUE
+            nightDeepDarkSinceMs = Long.MIN_VALUE
         }
     }
 
@@ -205,28 +226,33 @@ class AmbientLightShadowGuard {
     }
 
     companion object {
-        private const val CAPACITY = 64 // 반드시 2의 거듭제곱
+        private const val CAPACITY = 256 // 반드시 2의 거듭제곱 (3초 간격 샘플 시 12분+ 수용)
         private const val MASK = CAPACITY - 1
 
-        /** 최근 조도 이력을 보는 롤링 윈도우 (3분) */
-        const val ROLLING_WINDOW_MS = 180_000L
-        /** 실내 조명/주간 환경으로 인정하는 밝기 기준 (45 lx 이상) */
-        const val BRIGHT_ROOM_LUX = 45f
+        /** 최근 조도 이력을 보는 롤링 윈도우 (10분) */
+        const val ROLLING_WINDOW_MS = 600_000L
+        /** 실내 조명/간접등/주간 환경으로 인정하는 밝기 기준 (25 lx 이상) */
+        const val BRIGHT_ROOM_LUX = 25f
         /** 0.5초 스쳐 지나간 플래시가 아닌 실제 밝은 공간으로 인정하는 최소 유지 시간 (3초) */
         const val BRIGHT_CONFIRM_HOLD_MS = 3_000L
         /** 피크 조도에 반영할 최소 유지 시간 (0.5초) */
         private const val PEAK_MIN_HOLD_MS = 500L
 
-        /** 진짜 방 불을 끈 완전 암실 기준 (5 lx 이하) */
-        const val DEEP_DARK_LUX = 5f
-        /** 완전 암실 유지 허용 상한 (미세 센서 노이즈 7 lx 초과 시 소등 연속 타이머 리셋) */
-        private const val SHADOW_SAFE_DEEP_TOLERANCE_LUX = 7f
+        /** 주간·비누움 소등 확정 기준 (3 lx 이하) */
+        const val DEEP_DARK_LUX = 3f
+        /** 주간·비누움 소등 유지 허용 상한 (4 lx 초과 시 리셋) */
+        private const val SHADOW_SAFE_DEEP_TOLERANCE_LUX = 4f
+        /** 취침 전후·누운 자세·야간 소등 확정 기준 (6 lx 이하 — 완전 암실 내 밝은 화면 얼굴 반사광 4~6 lx 수용) */
+        const val NIGHT_DEEP_DARK_LUX = 6f
+        /** 야간/취침 소등 유지 허용 상한 (7 lx 초과 시 리셋) */
+        private const val NIGHT_DEEP_TOLERANCE_LUX = 7f
         /** 명백한 빛 유입으로 완전 암실 타이머를 즉시 리셋하는 기준 */
-        private const val DEEP_DARK_BREAK_LUX = 20f
+        private const val DEEP_DARK_BREAK_LUX = 15f
 
-        /** 최근 밝았더라도 이 시간 이상 연속 완전 암실(<= 5 lx)이면 진짜 소등으로 인정 */
+        /** 최근 밝았더라도 이 시간 이상 연속 소등 조도가 유지되면 진짜 소등으로 인정 */
         const val BEDTIME_LIGHTS_OFF_OVERRIDE_MS = 45_000L
-        const val DAYTIME_LIGHTS_OFF_OVERRIDE_MS = 90_000L
+        const val EVENING_LIGHTS_OFF_OVERRIDE_MS = 60_000L
+        const val DAYTIME_LIGHTS_OFF_OVERRIDE_MS = 180_000L
         const val TEST_LIGHTS_OFF_OVERRIDE_MS = 5_000L
 
         private const val MIN_SAMPLE_INTERVAL_MS = 3_000L

@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.itv.domain.records.DailyHealthTier
+import com.example.itv.domain.reward.StampStreakGrantResult
 import com.example.itv.presentation.components.ItvGreen
 import com.example.itv.presentation.components.ItvLine
 import com.example.itv.presentation.components.LocalDarkTheme
@@ -94,6 +95,7 @@ internal data class StampRitualRequest(
     val headline: String,
     val isMorningAuto: Boolean = false,
     val isTestPreview: Boolean = false,
+    val isReplay: Boolean = false,
     val character: StampCharacterSpec = StampCharacterRegistry.default,
     val sourceCellBounds: Rect? = null
 )
@@ -204,6 +206,7 @@ internal fun DailyStampRitualOverlay(
     request: StampRitualRequest,
     overlayRootBounds: Rect? = null,
     resolveCellBounds: ((LocalDate) -> Rect?)? = null,
+    streakGrantResult: StampStreakGrantResult? = null,
     onStampCommitted: (() -> Unit)? = null,
     onFinished: () -> Unit
 ) {
@@ -1009,13 +1012,52 @@ internal fun DailyStampRitualOverlay(
                             textAlign = TextAlign.Center,
                             maxLines = 2
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = tierReactionCaption(request.tier),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = inkColor.copy(alpha = 0.85f)
-                        )
+                        if (streakGrantResult != null &&
+                            (streakGrantResult.totalExpGained > 0L || streakGrantResult.totalPointsGained > 0L)
+                        ) {
+                            val shieldPart = if (streakGrantResult.shieldsGained > 0) {
+                                " · 🛡️+${streakGrantResult.shieldsGained}"
+                            } else {
+                                ""
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isDark) Color(0xFF33261B) else Color(0xFFFFF2E2),
+                                border = BorderStroke(1.dp, Color(0xFFE07A2F).copy(alpha = 0.65f))
+                            ) {
+                                Text(
+                                    text = "🔥 ${streakGrantResult.resultingStreak}일 연속 · +${streakGrantResult.totalExpGained} EXP · +${streakGrantResult.totalPointsGained} P$shieldPart",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isDark) Color(0xFFFFC07A) else Color(0xFFB8540D),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            val topMilestone = streakGrantResult.unlockedMilestones.lastOrNull()
+                            if (topMilestone != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isDark) Color(0xFF352F16) else Color(0xFFFFF8DB),
+                                    border = BorderStroke(1.dp, Color(0xFFE0A826).copy(alpha = 0.78f))
+                                ) {
+                                    Text(
+                                        text = "${topMilestone.badgeEmoji} ${topMilestone.requiredDays}일 마일스톤 달성 · ${topMilestone.title}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isDark) Color(0xFFFFDF7A) else Color(0xFF966300),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.5.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tierReactionCaption(request.tier),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = inkColor.copy(alpha = 0.85f)
+                            )
+                        }
                     }
                 }
             }

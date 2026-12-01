@@ -1,6 +1,5 @@
 package com.example.itv.presentation.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.MaterialTheme
@@ -14,19 +13,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastForEachIndexed
@@ -36,41 +42,89 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.example.itv.infrastructure.theme.SeasonThemeMode
 import com.example.itv.infrastructure.theme.UserThemeStore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * 스크롤 중이거나 오버레이/드로어가 열려 있을 때 계절 배경·전경 파티클 애니메이션을
- * 0fps로 일시정지시켜 메인 스레드와 GPU를 스크롤 렌더링에 100% 양보하는 컨트롤러.
+ * 터치·스크롤·탭 전환·오버레이 표시 중에 계절 배경·전경 파티클 애니메이션을
+ * 즉시 0fps로 일시정지시켜 메인 스레드와 RenderThread/GPU를 사용자 인터랙션에 100% 양보하는 컨트롤러.
  *
  * 단일 공유 시계([clockMs])를 보유하므로 배경/전경/캐릭터 무대가 모두 하나의 타이머만 공유하고,
- * 스크롤 시작·종료 시 Compose 재구성이나 `repeatOnLifecycle` 재구독이 0회 발생합니다.
+ * 터치·스크롤 시작/종료 시 Compose 재구성이나 `repeatOnLifecycle` 재구독이 0회 발생합니다.
  */
 class SeasonalAnimationController {
     var scrollPaused by mutableStateOf(false)
     var overlayPaused by mutableStateOf(false)
-    val isPaused: Boolean get() = scrollPaused || overlayPaused
+    var interactionPaused by mutableStateOf(false)
+    val isPaused: Boolean get() = scrollPaused || overlayPaused || interactionPaused
     internal val clockMs = mutableLongStateOf(0L)
+    internal val interactionHoldUntilMs = mutableLongStateOf(0L)
+
+    fun onPointerActive() {
+        interactionPaused = true
+        interactionHoldUntilMs.longValue = Long.MAX_VALUE
+    }
+
+    fun onPointerReleased(cooldownMs: Long = 900L) {
+        val until = android.os.SystemClock.uptimeMillis() + cooldownMs
+        interactionHoldUntilMs.longValue = until
+        interactionPaused = true
+    }
+
+    fun pauseBriefly(durationMs: Long = 700L) {
+        val until = android.os.SystemClock.uptimeMillis() + durationMs
+        if (interactionHoldUntilMs.longValue != Long.MAX_VALUE && until > interactionHoldUntilMs.longValue) {
+            interactionHoldUntilMs.longValue = until
+        }
+        interactionPaused = true
+    }
 }
 
 val LocalSeasonalAnimationController = compositionLocalOf<SeasonalAnimationController?> { null }
 
 /**
  * [SeasonalAnimationController.clockMs]를 구동하는 단일 공유 시계 드라이버.
- * `snapshotFlow { !controller.isPaused }`로 일시정지/재개를 처리해 스크롤 터치·플링 시작 시
- * 단 한 번의 Composable 재구성도 유발하지 않습니다.
+ * - 기본 8fps(`125ms`) + `withFrameNanos` Vsync 정렬 갱신으로 대기 중 RenderThread 부하와 Missed Vsync를 최소화합니다.
+ * - 터치 해제 후 쿨다운 만료 시 자동으로 [SeasonalAnimationController.interactionPaused]를 해제합니다.
  */
 @Composable
 fun SeasonalClockDriver(
     controller: SeasonalAnimationController,
     active: Boolean,
-    frameIntervalMs: Long = 66L
+    frameIntervalMs: Long = 125L
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(controller, active) {
+        if (!active) {
+            controller.interactionPaused = false
+            controller.interactionHoldUntilMs.longValue = 0L
+            return@LaunchedEffect
+        }
+        snapshotFlow { controller.interactionHoldUntilMs.longValue }
+            .collectLatest { holdUntil ->
+                if (holdUntil == 0L) {
+                    controller.interactionPaused = false
+                } else if (holdUntil == Long.MAX_VALUE) {
+                    controller.interactionPaused = true
+                } else {
+                    val remaining = holdUntil - android.os.SystemClock.uptimeMillis()
+                    if (remaining > 0L) {
+                        delay(remaining)
+                    }
+                    if (controller.interactionHoldUntilMs.longValue == holdUntil) {
+                        controller.interactionPaused = false
+                        controller.interactionHoldUntilMs.longValue = 0L
+                    }
+                }
+            }
+    }
+
     LaunchedEffect(controller, lifecycleOwner, active, frameIntervalMs) {
         if (!active) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -82,10 +136,14 @@ fun SeasonalClockDriver(
                 while (isActive && !controller.isPaused) {
                     delay(frameIntervalMs)
                     if (controller.isPaused) break
-                    val now = android.os.SystemClock.uptimeMillis()
-                    val dt = (now - lastWall).coerceIn(0L, 250L)
-                    lastWall = now
-                    controller.clockMs.longValue += dt
+                    withFrameNanos {
+                        if (!controller.isPaused) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            val dt = (now - lastWall).coerceIn(0L, 400L)
+                            lastWall = now
+                            controller.clockMs.longValue += dt
+                        }
+                    }
                 }
             }
         }
@@ -100,7 +158,7 @@ fun SeasonalClockDriver(
  */
 @Composable
 internal fun rememberThrottledSeasonalTimeMs(
-    frameIntervalMs: Long = 66L
+    frameIntervalMs: Long = 125L
 ): State<Long> {
     val controller = LocalSeasonalAnimationController.current
     if (controller != null) {
@@ -114,10 +172,12 @@ internal fun rememberThrottledSeasonalTimeMs(
             var lastWall = android.os.SystemClock.uptimeMillis()
             while (isActive) {
                 delay(frameIntervalMs)
-                val now = android.os.SystemClock.uptimeMillis()
-                val dt = (now - lastWall).coerceIn(0L, 250L)
-                lastWall = now
-                timeMs.longValue += dt
+                withFrameNanos {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    val dt = (now - lastWall).coerceIn(0L, 400L)
+                    lastWall = now
+                    timeMs.longValue += dt
+                }
             }
         }
     }
@@ -144,7 +204,7 @@ private data class SeasonalParticle(
 private val WINTER_BULB_FRACTIONS = floatArrayOf(0.08f, 0.19f, 0.31f, 0.42f, 0.58f, 0.69f, 0.81f, 0.92f)
 
 private fun buildParticles(): List<SeasonalParticle> {
-    val count = 20
+    val count = 14
     // Deterministic pseudo-random distribution so particles never jump across recompositions.
     return List(count) { i ->
         val seed = (i * 73 + 19) % 97
@@ -222,13 +282,14 @@ fun ItvSeasonalBackground(
     val inkColor = ItvInkBorder
 
     Box(
-        modifier = modifier.background(bgColor)
+        modifier = modifier
     ) {
-        // Dedicated hardware RenderNode for static scenery (recorded once; never dirtied by scroll or particle ticks)
+        // Static seasonal scenery baked ONCE per (size, season, theme) into a single opaque RGB_565
+        // ImageBitmap so scrolling and particle ticks pay a single ~0.2ms drawImage call with zero
+        // per-frame shader evaluation or path tessellation.
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .graphicsLayer()
                 .drawWithCache {
                 val w = size.width
                 val h = size.height
@@ -371,7 +432,8 @@ fun ItvSeasonalBackground(
                 val berryR = 2.6.dp.toPx()
                 val ornR = 2.dp.toPx()
 
-                onDrawBehind {
+                val renderStaticScenery: DrawScope.() -> Unit = {
+                    drawRect(color = bgColor)
                     if (topBrush != null) {
                         drawRect(brush = topBrush)
                     }
@@ -412,6 +474,39 @@ fun ItvSeasonalBackground(
                         }
                     }
                 }
+
+                val bw = w.roundToInt()
+                val bh = h.roundToInt()
+                val bakedBg: ImageBitmap? = if (bw in 1..2160 && bh in 1..4096) {
+                    runCatching {
+                        val img = ImageBitmap(
+                            width = bw,
+                            height = bh,
+                            config = ImageBitmapConfig.Rgb565,
+                            hasAlpha = false
+                        )
+                        val drawScope = CanvasDrawScope()
+                        drawScope.draw(
+                            density = this,
+                            layoutDirection = layoutDirection,
+                            canvas = Canvas(img),
+                            size = Size(bw.toFloat(), bh.toFloat()),
+                            block = renderStaticScenery
+                        )
+                        img
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
+
+                onDrawBehind {
+                    if (bakedBg != null) {
+                        drawImage(image = bakedBg, dstSize = dstSize)
+                    } else {
+                        renderStaticScenery()
+                    }
+                }
             }
         )
         if (activeSeason != SeasonThemeMode.OFF) {
@@ -434,9 +529,9 @@ private fun SeasonalAnimatedParticlesLayer(
     modifier: Modifier = Modifier
 ) {
     val particles = remember { buildParticles() }
-    val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 50L)
+    val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 125L)
 
-    // Dedicated hardware RenderNode isolates 20fps (0fps during scroll) particle ticks from Scaffold/LazyColumn
+    // Dedicated hardware RenderNode isolates 8fps (0fps during touch/scroll) particle ticks from Scaffold/LazyColumn
     Box(
         modifier = modifier
             .graphicsLayer()
@@ -446,9 +541,7 @@ private fun SeasonalAnimatedParticlesLayer(
 
             // Precompute all pixel sizes, strokes, and colors once per resize
             val dp1 = 1.dp.toPx()
-            val snowDotStroke = Stroke(width = 0.9.dp.toPx())
             val bulbRimStroke = Stroke(width = dp1)
-            val petalRimStroke = Stroke(width = 0.8.dp.toPx())
             val waveStroke = Stroke(width = 1.2.dp.toPx())
 
             // Precompute winter bulb positions along the catenary curve
@@ -481,7 +574,6 @@ private fun SeasonalAnimatedParticlesLayer(
             val bulbRimColor = inkColor.copy(alpha = if (isDark) 0.35f else 0.45f)
             val snowFill = (if (isDark) Color(0xFFEAF5FF) else Color(0xFFFFFFFF)).copy(alpha = if (isDark) 0.78f else 0.90f)
             val snowCenter = (if (isDark) Color(0xFFEAF5FF) else Color(0xFFFFFFFF)).copy(alpha = 0.90f)
-            val snowRim = if (isDark) Color(0xFF9AC2DC).copy(alpha = 0.45f) else Color(0xFF8C9FAE).copy(alpha = 0.42f)
             val crystalColor = if (isDark) Color(0xFFD9EEFF).copy(alpha = 0.62f) else Color(0xFF8EA3B5).copy(alpha = 0.52f)
             val starGlowBase = Color(0xFFFFDE6B)
             val starCore = Color(0xFFF7C948)
@@ -499,7 +591,6 @@ private fun SeasonalAnimatedParticlesLayer(
                     Color(0xFFB5DCBF).copy(alpha = 0.78f)
                 )
             }
-            val petalRimColor = inkColor.copy(alpha = if (isDark) 0.25f else 0.28f)
 
             val leafColors = if (isDark) {
                 arrayOf(
@@ -578,7 +669,6 @@ private fun SeasonalAnimatedParticlesLayer(
                                 }
                             } else {
                                 drawCircle(snowFill, r, Offset(px, py))
-                                drawCircle(snowRim, r, Offset(px, py), style = snowDotStroke)
                             }
                         }
 
@@ -602,7 +692,6 @@ private fun SeasonalAnimatedParticlesLayer(
                                 val topLeft = Offset(px - r, py - r * 0.6f)
                                 val sz = Size(r * 2f, r * 1.2f)
                                 drawOval(petalColors[p.colorVariant], topLeft, sz)
-                                drawOval(petalRimColor, topLeft, sz, style = petalRimStroke)
                             }
                         }
                     }
