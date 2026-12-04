@@ -45,6 +45,11 @@ android {
 
     buildTypes {
         getByName("debug") { buildConfigField("boolean", "JEV_TESTING", "true") }
+        create("video") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".video"
+            matchingFallbacks += listOf("debug")
+        }
         create("teamTest") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".teamtest"
@@ -115,3 +120,6 @@ androidComponents {
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
+
+// The filming launcher runs locally with its own manifest and no Firebase client.
+tasks.matching { it.name == "processVideoGoogleServices" }.configureEach { enabled = false }
