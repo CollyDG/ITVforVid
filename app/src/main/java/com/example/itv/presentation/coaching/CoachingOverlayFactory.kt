@@ -1080,7 +1080,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 s.choice?.invoke("닫기", "닫았어요.")
             }
         }
-        val penParams = params(cageSize, cageSize, s.cage.left, s.cage.top, false)
+        val penParams = params(cageSize, cageSize, s.cage.left, s.cage.top, touch = true)
         s.fence = pen
         s.fenceParams = penParams
         add(pen, penParams)

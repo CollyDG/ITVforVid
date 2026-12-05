@@ -15,10 +15,11 @@ internal class CoachingResponseController(private val journal: CoachingJournal) 
     fun choose(
         title: String,
         now: Long,
-        reminderMs: Long = TestCoachingPolicy.REMINDER_MS
+        reminderMs: Long = TestCoachingPolicy.REMINDER_MS,
+        staysOpenAfterDeadline: Boolean = false
     ): ResponseOutcome {
         if (offerId == null) return ResponseOutcome.IGNORED
-        if (now >= deadline) return ResponseOutcome.EXPIRED
+        if (!staysOpenAfterDeadline && now >= deadline) return ResponseOutcome.EXPIRED
         offerId?.let { journal.structured(it, when(title) { "쉬기" -> "ACCEPTED"; "나중에" -> "LATER"; else -> "DISMISSED" }) }
         finish("선택 · $title")
         return if (title == "나중에") {

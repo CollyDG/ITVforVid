@@ -534,7 +534,10 @@ class CoachingMonitorService : Service() {
         val selectedId = responseController.offerId ?: return
         val isJev = offerFromJev && JevFeature.available() && jev.hasActiveOffer()
         val reminderMs = TestCoachingPolicy.reminderMs(isJev)
-        val outcome = responseController.choose(title, SystemClock.elapsedRealtime(), reminderMs)
+        val outcome = responseController.choose(
+            title, SystemClock.elapsedRealtime(), reminderMs,
+            staysOpenAfterDeadline = overlayFactory.isStrong(overlay) && unlocked()
+        )
         isRestMissionFailure = false
         if (isJev && outcome !in setOf(ResponseOutcome.IGNORED, ResponseOutcome.EXPIRED)) {
             jev.respond(when (outcome) {
@@ -623,7 +626,7 @@ class CoachingMonitorService : Service() {
         deferStartTimeout: Boolean = false
     ) {
         val isManualTestOffer = id.startsWith("test-") || id.startsWith("knock-test-")
-        if ((!running && !isManualTestOffer) || !com.example.itv.composition.CoachingAccess.ready(this)) return
+        if ((!running && !isManualTestOffer && filmingSession == null) || !com.example.itv.composition.CoachingAccess.ready(this)) return
         val tracker = com.example.itv.infrastructure.observation.LightAndBrightnessTracker.getInstance(this)
         val posture = tracker.currentPosture()
         val isStrong = if (forceGentle) {
@@ -766,7 +769,7 @@ class CoachingMonitorService : Service() {
             dismissSubline = dismissSubline,
             dismissIsAlert = dismissIsAlert
         ) {
-            if(overlay===root && running) {
+            if (overlay === root) {
                 reactionInProgress=false
                 finished()
             }

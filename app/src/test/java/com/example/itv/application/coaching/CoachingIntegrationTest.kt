@@ -29,6 +29,15 @@ class CoachingIntegrationTest {
         assertEquals(listOf("jev-id" to "NO_RESPONSE"),journal.events)
         assertEquals("무응답 · 10초 동안 선택 없음",journal.text.single())
     }
+    @Test fun persistentStrongOfferAcceptsRestAfterDeadlineOnlyOnce() {
+        val journal = Journal()
+        val controller = CoachingResponseController(journal)
+        controller.offerId = "strong"
+        controller.deadline = 10_000
+        assertEquals(ResponseOutcome.REST, controller.choose("쉬기", 45_000, staysOpenAfterDeadline = true))
+        assertEquals(ResponseOutcome.IGNORED, controller.choose("쉬기", 45_001, staysOpenAfterDeadline = true))
+        assertEquals(listOf("strong" to "ACCEPTED"), journal.events)
+    }
     @Test fun missionDeadlineStartsAfterCharacterReactionAndKeepsDecisionId() {
         val journal=Journal()
         val outcomes=mutableListOf<String>()
