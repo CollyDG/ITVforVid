@@ -591,21 +591,7 @@ internal fun InterventionContextBubbleTestPage(
     }
 
     // -------------------------------------------------------------------------
-    fun applyAutomaticScene(scene: FilmSceneValues) {
-        if (lastFilm != null) {
-            filmBase = com.example.itv.domain.jev.JevPercentFormat.formatRatioPct(savedSettings.probabilityThreshold)
-        }
-        val minutes = scene.minutes
-        applyPreset(
-            shorts = minutes.youtubeShorts, reels = minutes.instaReels, feed = minutes.feedSns,
-            game = minutes.game, longform = minutes.youtubeLongform, web = minutes.webGeneral,
-            doc = minutes.docMessenger, lux = scene.lux.toFloat(), brightness = scene.brightness,
-            offsetMin = scene.bedtimeOffset, avgOn = scene.average > 0, avgMin = scene.average.takeIf { it > 0 } ?: 15,
-            spm = scene.swipesPerMinute, swipes = scene.swipes, chain = scene.longformChain, returns = scene.reentries
-        )
-    }
     FilmLaunchControls(vm, s, built, selectedIntensity.takeUnless { isFilmingTab }, selectedTone, busy, onConnection,
-        applyAutomaticScene = ::applyAutomaticScene,
         base = filmBase, setBase = { filmBase = it }, lastPreset = lastFilm, applyScene = { preset ->
             applyPreset(shorts = preset.shortsMinutes, reels = preset.reelsMinutes,
                 lux = preset.lux.toFloat(), brightness = preset.brightness, offsetMin = preset.bedtimeOffset,
@@ -637,22 +623,24 @@ internal fun InterventionContextBubbleTestPage(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        AssistChip(
-            onClick = { applyPreset(reels = 22, lux = 3f, brightness = 80, offsetMin = 35, avgOn = true, avgMin = 15, swipes = 28) },
-            label = { Text("취침+암실+릴스22", fontSize = 11.5.sp) }
-        )
-        AssistChip(
-            onClick = { applyPreset(longform = 36, lux = 12f, brightness = 130, offsetMin = -30, chain = 3) },
-            label = { Text("롱폼36+전환3편", fontSize = 11.5.sp) }
-        )
-        AssistChip(
-            onClick = { applyPreset(shorts = 10, feed = 20, web = 15, lux = 18f, brightness = 140, offsetMin = 15, spm = 13) },
-            label = { Text("복합(쇼츠+피드+웹)", fontSize = 11.5.sp) }
-        )
-        AssistChip(
-            onClick = { applyPreset(web = 12, doc = 10, lux = 220f, brightness = 200, offsetMin = -360) },
-            label = { Text("주간·가벼움", fontSize = 11.5.sp) }
-        )
+        if (!isFilmingTab) {
+            AssistChip(
+                onClick = { applyPreset(reels = 22, lux = 3f, brightness = 80, offsetMin = 35, avgOn = true, avgMin = 15, swipes = 28) },
+                label = { Text("취침+암실+릴스22", fontSize = 11.5.sp) }
+            )
+            AssistChip(
+                onClick = { applyPreset(longform = 36, lux = 12f, brightness = 130, offsetMin = -30, chain = 3) },
+                label = { Text("롱폼36+전환3편", fontSize = 11.5.sp) }
+            )
+            AssistChip(
+                onClick = { applyPreset(shorts = 10, feed = 20, web = 15, lux = 18f, brightness = 140, offsetMin = 15, spm = 13) },
+                label = { Text("복합(쇼츠+피드+웹)", fontSize = 11.5.sp) }
+            )
+            AssistChip(
+                onClick = { applyPreset(web = 12, doc = 10, lux = 220f, brightness = 200, offsetMin = -360) },
+                label = { Text("주간·가벼움", fontSize = 11.5.sp) }
+            )
+        }
         AssistChip(
             onClick = { applyPreset(lux = 35f, brightness = 120, offsetMin = -180) },
             label = { Text("초기화", fontSize = 11.5.sp) }

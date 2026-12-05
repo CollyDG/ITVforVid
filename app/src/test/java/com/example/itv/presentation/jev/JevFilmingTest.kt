@@ -78,26 +78,6 @@ class JevFilmingTest {
         assertNull(session.intensity(input, 0.0))
         assertEquals(CharacterIntensity.NORMAL, session.intensity(input, 1.0))
     }
-    @Test fun filmingPresetsCarryTheInputsForAllFifteenScenes() {
-        val groups = FilmSceneCatalog.groups.map { it.second }
-        assertEquals(listOf(5, 5, 5), groups.map { it.size })
-        val scenes = groups.flatten()
-        assertEquals(15, scenes.map { it.title }.distinct().size)
-        assertTrue(scenes.all { it.description.isNotBlank() && it.values.minutes.totalRawMinutes > 0 })
-        // The same usage patterns can escalate only through actual responses during filming.
-        assertEquals(groups[1].map { it.values }, groups[2].map { it.values })
-        for (scene in groups[0]) {
-            val v = scene.values
-            val context = InterventionContextTestBuilder.build(v.minutes, lux = v.lux.toFloat(),
-                screenBrightness = v.brightness, baseBedtimeHour = 23, baseBedtimeMinute = 30,
-                bedtimeOffsetMinutes = v.bedtimeOffset)
-            val target = if (v.minutes.instaReels > 0) FilmTarget.REELS else FilmTarget.SHORTS
-            val input = context.filmingInput(target, target.pkg, JevSettings(actualIntervention = true),
-                false, false, CoachingTone.SOFT)
-            assertEquals(scene.title, CharacterIntensity.GENTLE, FilmingSession().intensity(input, 0.0))
-        }
-    }
-
     // Use the same HttpURLConnection Date parsing as the Android client without a live relay.
     private fun healthEndpoint(dateHeader: String?): URL = URL(null, "https://relay.test/health",
         object : URLStreamHandler() {

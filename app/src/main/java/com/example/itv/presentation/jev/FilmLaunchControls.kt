@@ -27,7 +27,6 @@ internal data class FilmNumber(val label: String, val value: Int, val range: Int
 @Composable
 internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, built: BuiltInterventionTestContext,
     intensity: CharacterIntensity?, tone: CoachingTone, busy: Boolean, onConnection: () -> Unit,
-    applyAutomaticScene: (FilmSceneValues) -> Unit,
     base: String, setBase: (String) -> Unit, lastPreset: FilmPreset?, applyScene: (FilmPreset) -> Unit, numbers: List<FilmNumber>) {
     val activity = LocalContext.current
     val token by vm.store.tokenConfigured.collectAsState()
@@ -40,15 +39,6 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
     var editing by rememberSaveable { mutableStateOf(false) }
     val percent = base.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
     val automatic = intensity == null
-    if (automatic) {
-        FilmScenePresets { values ->
-            applyAutomaticScene(values)
-            writing = false
-            calling = false
-            allow = true
-            error = ""
-        }
-    }
     TestSection("현재 입력으로 Jev 판단받기") {
         OutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
             Text(lastPreset?.let {
