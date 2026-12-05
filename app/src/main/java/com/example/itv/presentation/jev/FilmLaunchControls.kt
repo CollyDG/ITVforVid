@@ -16,7 +16,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.itv.composition.CoachingAccess
-import com.example.itv.domain.coaching.CharacterIntensity
 import com.example.itv.domain.coaching.CoachingTone
 import com.example.itv.domain.jev.JevPercentFormat
 import com.example.itv.domain.jev.JevSettings
@@ -26,8 +25,8 @@ internal data class FilmNumber(val label: String, val value: Int, val range: Int
 
 @Composable
 internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, built: BuiltInterventionTestContext,
-    intensity: CharacterIntensity, tone: CoachingTone, busy: Boolean, onConnection: () -> Unit,
-    onIntensityChange: (CharacterIntensity) -> Unit, numbers: List<FilmNumber>) {
+    tone: CoachingTone, busy: Boolean, onConnection: () -> Unit,
+    numbers: List<FilmNumber>) {
     val activity = LocalContext.current
     val token by vm.store.tokenConfigured.collectAsState()
     val status by JevFilming.status.collectAsState()
@@ -41,18 +40,7 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
     var editing by rememberSaveable { mutableStateOf(false) }
     val percent = base.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
     TestSection("현재 입력으로 Jev 판단받기") {
-        Text("Jev가 휴식 제안을 승인하면 선택한 강도로 캐릭터를 표시합니다.")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CharacterIntensity.entries.forEach { choice ->
-                val label = when (choice) {
-                    CharacterIntensity.GENTLE -> "약한 개입"
-                    CharacterIntensity.NORMAL -> "일반 개입"
-                    CharacterIntensity.STRONG -> "강한 개입"
-                }
-                FilterChip(selected = choice == intensity, onClick = { onIntensityChange(choice) },
-                    label = { Text(label) })
-            }
-        }
+        Text("입력한 환경에서 사전 안내가 필요한지 확인하고, 휴식 제안을 두 번 연속 미루거나 응답하지 않으면 다음 제안의 강도가 올라갑니다.")
         OutlinedButton(onClick = { editing = true }) { Text("수치 직접 입력 · 환산 ${"%.1f".format(built.jevContext.continuousMs / 60000.0)}분") }
         OutlinedTextField(base, { base = it }, label = { Text("이번 실행의 기본 개입 기준 (%)") },
             isError = percent == null, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
@@ -82,7 +70,7 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
                                 error = "알림 전용 코칭을 사용하려면 ITV 알림을 허용하세요."
                             else -> {
                                 val runSettings = settings.copy(probabilityThreshold = percent!! / 100, actualIntervention = allow)
-                                val input = built.filmingInput(target, link.component!!.packageName, runSettings, writing, calling, intensity, tone)
+                                val input = built.filmingInput(target, link.component!!.packageName, runSettings, writing, calling, tone)
                                 JevFilming.open(activity, link, input)
                             }
                         }

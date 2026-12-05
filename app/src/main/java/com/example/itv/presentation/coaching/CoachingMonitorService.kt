@@ -25,6 +25,9 @@ import com.example.itv.domain.coaching.DeveloperSnapshot
 import com.example.itv.R
 import com.example.itv.application.coaching.*
 import com.example.itv.domain.coaching.TestCoachingPolicy
+import com.example.itv.presentation.jev.FilmingInput
+import com.example.itv.presentation.jev.FilmingSession
+import com.example.itv.presentation.jev.JevFilming
 import com.example.itv.domain.coaching.CharacterEscalationTracker
 import com.example.itv.domain.coaching.CharacterIntensity
 import com.example.itv.infrastructure.coaching.*
@@ -279,7 +282,7 @@ class CoachingMonitorService : Service() {
                 com.example.itv.infrastructure.observation.SessionCategoryTracker.clear()
                 resetPreInterventionSession()
                 suppressedJevAllSessionId = null
-                escalationTracker.reset()
+                resetEscalationAfterRest()
                 nightGentleAlertFired = false
                 nightBedtimeCarePending = false
                 deferredImmersionBannerTracker.resetAll()
@@ -291,7 +294,13 @@ class CoachingMonitorService : Service() {
         })
     }
     private val overlayFactory: CoachingOverlayFactory by lazy { CoachingOverlayFactory(this) }
-    private val escalationTracker = CharacterEscalationTracker()
+    private val liveEscalation = CharacterEscalationTracker()
+    private var filmingSession: FilmingSession? = null
+    private val escalationTracker get() = filmingSession?.escalation ?: liveEscalation
+
+    private fun resetEscalationAfterRest() {
+        filmingSession?.reset() ?: liveEscalation.reset()
+    }
     private var retryPending=false
     private var retryVisible=false
     private var offerFromJev=false
@@ -1247,7 +1256,7 @@ class CoachingMonitorService : Service() {
         // currentRecommendation과 activeMissionIntensity는 checkMission()의 보상 오버레이/알림 표시 직후 정리
         lastOfferedIntensity = null
         landscapeDeferred = false
-        escalationTracker.reset()
+        resetEscalationAfterRest()
         if (jevMode()) {
             jev.onMissionRestSuccess()
         }
@@ -1568,7 +1577,7 @@ class CoachingMonitorService : Service() {
             usageClock.clear()
             com.example.itv.infrastructure.observation.SessionCategoryTracker.clear()
             resetOfferState()
-            escalationTracker.reset()
+            resetEscalationAfterRest()
             nightGentleAlertFired = false
             nightBedtimeCarePending = false
             deferredImmersionBannerTracker.resetAll()
@@ -2980,7 +2989,8 @@ class CoachingMonitorService : Service() {
             }
             val filmingId = intent.getStringExtra("filming_id")
             if (filmingId != null) {
-                com.example.itv.presentation.jev.JevFilming.run(this, jevUiScope, filmingId)
+                filmingSession = JevFilming.session
+                JevFilming.run(this, jevUiScope, filmingId)
             } else if (delayMs > 0) {
                 handler.postDelayed(
                     { triggerTestIntervention(forceStrong, customReasons, intensityOverride, toneOverride) },
@@ -3017,11 +3027,14 @@ class CoachingMonitorService : Service() {
 
     internal fun hasFilmingMission() = missionController.state.id != null
 
-    internal fun showFilmingOffer(reasons: List<String>, intensity: CharacterIntensity,
-        tone: com.example.itv.domain.coaching.CoachingTone): String? {
+    internal fun showFilmingOffer(input: FilmingInput, intensity: CharacterIntensity): String? {
         if (isInActivePhoneOrVoipCall()) return "실제 통화 중"
         WritingGuard.blockReason()?.let { return it }
-        val shown = triggerTestIntervention(customReasons = reasons, intensityOverride = intensity, toneOverride = tone)
+        val shown = if (intensity == CharacterIntensity.GENTLE) {
+            showGentlePreIntervention(requireNotNull(input.gentle), transition = true)
+        } else {
+            triggerTestIntervention(customReasons = input.reasons, intensityOverride = intensity, toneOverride = input.tone)
+        }
         return if (shown) null else "개입 표시 권한 또는 창 상태 확인 필요"
     }
 
@@ -3107,6 +3120,7 @@ class CoachingMonitorService : Service() {
             wm.addView(root, params); overlay = root; offerFromJev = false
             responseController.offered = true; waitingTransition = false; waitingYoutube = false
             responseController.offerId = "test-" + java.util.UUID.randomUUID().toString().take(4)
+            responseController.deadline = SystemClock.elapsedRealtime() + 30_000L
             overlayFactory.attachControls(
                 root = root,
                 onReady = { resetOfferTimeout("테스트 애니메이션 완료") },

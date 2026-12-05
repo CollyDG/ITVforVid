@@ -580,8 +580,8 @@ internal fun InterventionContextBubbleTestPage(
 
     // -------------------------------------------------------------------------
     if (onFilmingConnection != null) {
-        FilmLaunchControls(vm, s, built, selectedIntensity, selectedTone, busy, onFilmingConnection,
-            onIntensityChange = { previewIntensityOrdinal = it.ordinal }, numbers = listOf(
+        FilmLaunchControls(vm, s, built, selectedTone, busy, onFilmingConnection,
+            numbers = listOf(
                 FilmNumber("쇼츠 시청 (분)", ytShortsMin, 0..360) { ytShortsMin = it },
                 FilmNumber("릴스 시청 (분)", igReelsMin, 0..360) { igReelsMin = it },
                 FilmNumber("최근 10분 재진입 (회)", returns10m, 0..20) { returns10m = it },
@@ -628,7 +628,7 @@ internal fun InterventionContextBubbleTestPage(
     // -------------------------------------------------------------------------
     // 1. 상단 통합 대시보드: 실시간 말풍선 미리보기 + 기준 확률 + 바로 실행
     // -------------------------------------------------------------------------
-    Surface(
+    if (onFilmingConnection == null) Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -1210,7 +1210,7 @@ internal fun InterventionContextBubbleTestPage(
 
             CompactCheckGroup("추출된 개입 사유 우선순위 (자세 제외)") {
                 resolvedReasons.forEachIndexed { idx, reason ->
-                    val shownInBubble = when (selectedIntensity) {
+                    val shownInBubble = onFilmingConnection == null && when (selectedIntensity) {
                         CharacterIntensity.GENTLE -> idx == 0
                         CharacterIntensity.NORMAL, CharacterIntensity.STRONG -> idx < 2
                     }

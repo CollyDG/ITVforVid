@@ -7,10 +7,14 @@ import android.net.Uri
 import android.os.SystemClock
 import android.widget.Toast
 import com.example.itv.domain.coaching.CharacterIntensity
+import com.example.itv.domain.coaching.CharacterEscalationTracker
+import com.example.itv.domain.coaching.ContextualPreInterventionPolicy
+import com.example.itv.domain.coaching.PreInterventionDecision
 import com.example.itv.domain.coaching.CoachingTone
 import com.example.itv.domain.coaching.InterventionReasonResolver
 import com.example.itv.domain.jev.*
 import com.example.itv.infrastructure.jev.*
+import com.example.itv.infrastructure.observation.BedtimePhase
 import com.example.itv.infrastructure.observation.accessibility.WritingGuard
 import com.example.itv.presentation.coaching.CoachingAutoStart
 import com.example.itv.presentation.coaching.CoachingMonitorService
@@ -37,10 +41,9 @@ internal enum class FilmTarget(val label: String, val pkg: String, val url: Stri
 internal data class FilmingInput(
     val target: FilmTarget, val foreground: String, val context: JevContext, val settings: JevSettings,
     val writing: Boolean, val calling: Boolean, val reasons: List<String>,
-    val intensity: CharacterIntensity, val tone: CoachingTone
+    val gentle: PreInterventionDecision?, val tone: CoachingTone
 ) {
-    fun holdReason(probability: Double): String? = when {
-        !JevCandidatePolicy.passes(probability, settings, context) -> "확률이 기준 미만"
+    fun holdReason(): String? = when {
         !settings.actualIntervention -> "관찰만 선택"
         calling -> "통화 중"
         writing -> "댓글 작성 중"
@@ -50,7 +53,7 @@ internal data class FilmingInput(
 
 internal fun BuiltInterventionTestContext.filmingInput(
     target: FilmTarget, foreground: String, settings: JevSettings, writing: Boolean, calling: Boolean,
-    intensity: CharacterIntensity, tone: CoachingTone
+    tone: CoachingTone
 ): FilmingInput {
     val frozen = jevContext.copy(
         sessionId = UUID.randomUUID().toString(), packageName = target.pkg, appCategory = "SHORTFORM",
@@ -59,12 +62,47 @@ internal fun BuiltInterventionTestContext.filmingInput(
     )
     val reasons = InterventionReasonResolver.resolveReasons(true, frozen, frozen.continuousMs, ambient,
         target.label, simulatedLocalTime, categoryDurationsMs)
-    return FilmingInput(target, foreground, frozen, settings, writing, calling, reasons, intensity, tone)
+    val distance = frozen.bedtimeDistanceMinutes
+    // A prepared take models a constant ambient light level over the entered usage time.
+    val gentle = ContextualPreInterventionPolicy.evaluate(
+        ambientLux = frozen.ambientLux, isOccluded = ambient.isOccluded,
+        bedtimeDistanceMinutes = distance,
+        isPastBedtime = ambient.bedtimePhase == BedtimePhase.PAST_BEDTIME,
+        isApproachingBedtime = ambient.bedtimePhase == BedtimePhase.APPROACHING,
+        continuousUsedMs = frozen.continuousMs,
+        darkAccumulatedMs = if (frozen.isEffectiveDarkRoom == true) frozen.continuousMs else 0L,
+        alreadyTriggeredInSession = false, screenBrightness = frozen.screenBrightness,
+        isEveningOrNight = ContextualPreInterventionPolicy.isEveningOrNightHour(simulatedLocalTime.hour)
+    )
+    return FilmingInput(target, foreground, frozen, settings, writing, calling, reasons, gentle, tone)
+}
+
+internal class FilmingSession {
+    val escalation = CharacterEscalationTracker()
+    private var gentleShown = false
+
+    fun intensity(input: FilmingInput, probability: Double): CharacterIntensity? = when {
+        input.holdReason() != null -> null
+        !gentleShown && input.gentle != null -> CharacterIntensity.GENTLE
+        JevCandidatePolicy.passes(probability, input.settings, input.context) ->
+            escalation.resolveEffectiveIntensity(CharacterIntensity.NORMAL)
+        else -> null
+    }
+
+    fun shown(intensity: CharacterIntensity) {
+        if (intensity == CharacterIntensity.GENTLE) gentleShown = true
+    }
+
+    fun reset() {
+        gentleShown = false
+        escalation.reset()
+    }
 }
 
 /** The owning activity and coaching service run in one process, on the main thread. */
 internal object JevFilming {
     val status = MutableStateFlow("")
+    val session = FilmingSession()
     private var active: FilmingInput? = null
     private var job: Job? = null
     private var finished = false
@@ -125,11 +163,20 @@ internal object JevFilming {
                     report("$scores · 표시 취소 (대상 화면 또는 설정 변경)")
                     return@launch
                 }
-                val hold = input.holdReason(answer.probability)
+                val hold = input.holdReason()
                 if (hold != null) { report("$scores · 개입 없음 ($hold)"); return@launch }
-                val blocked = service.showFilmingOffer(input.reasons, input.intensity, input.tone)
-                report("$scores · " + (blocked?.let { "개입 보류 ($it)" } ?: "휴식 제안 표시"))
-                if (blocked == null) repository.displayed(answer.trial.id)
+                val intensity = session.intensity(input, answer.probability)
+                if (intensity == null) { report("$scores · 개입 없음 (확률이 기준 미만)"); return@launch }
+                val blocked = service.showFilmingOffer(input, intensity)
+                if (blocked != null) { report("$scores · 개입 보류 ($blocked)"); return@launch }
+                session.shown(intensity)
+                val label = when (intensity) {
+                    CharacterIntensity.GENTLE -> "약한 사전 안내"
+                    CharacterIntensity.NORMAL -> "일반 휴식 제안"
+                    CharacterIntensity.STRONG -> "강한 휴식 제안"
+                }
+                report("$scores · $label 표시")
+                repository.displayed(answer.trial.id)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 report((if (finished) "표시 기록 저장 실패" else "Jev 요청 실패") + " · " + (e.message ?: "연결을 확인해 주세요."))

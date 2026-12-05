@@ -109,6 +109,11 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 
 class JevTestActivity: ComponentActivity() {
+    override fun onDestroy() {
+        if (isFinishing) JevFilming.session.reset()
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
         JevFilming.finish(this)

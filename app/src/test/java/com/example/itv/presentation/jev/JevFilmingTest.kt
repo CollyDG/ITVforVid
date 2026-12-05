@@ -21,7 +21,7 @@ class JevFilmingTest {
     )
     private fun run(target: FilmTarget, writing: Boolean = false, calling: Boolean = false) =
         built.filmingInput(target, "com.android.chrome", JevSettings(actualIntervention = true),
-            writing, calling, CharacterIntensity.NORMAL, CoachingTone.SOFT)
+            writing, calling, CoachingTone.SOFT)
 
     @Test fun buttonsFreezeTheSelectedPackageAndAllEnteredMetrics() {
         val a = run(FilmTarget.SHORTS).context
@@ -44,9 +44,39 @@ class JevFilmingTest {
         val take = run(FilmTarget.SHORTS)
         val cutoff = JevCandidatePolicy.effectiveThreshold(take.settings, take.context)
         assertNotEquals(take.settings.probabilityThreshold, cutoff, 0.0001)
-        assertNotNull(take.holdReason(cutoff - .00001))
-        assertNull(take.holdReason(cutoff))
-        assertNull(take.holdReason(1.0))
+        val session = FilmingSession()
+        session.shown(CharacterIntensity.GENTLE)
+        assertNull(session.intensity(take, cutoff - .00001))
+        assertEquals(CharacterIntensity.NORMAL, session.intensity(take, cutoff))
+        assertEquals(CharacterIntensity.NORMAL, session.intensity(take, 1.0))
+    }
+    @Test fun gentleIsShownOnceAndOnlyRealResistanceEscalatesFollowingOffers() {
+        val take = run(FilmTarget.SHORTS)
+        val session = FilmingSession()
+        assertEquals(CharacterIntensity.GENTLE, session.intensity(take, 0.0))
+        session.shown(CharacterIntensity.GENTLE)
+        assertNull(session.intensity(take, 0.0))
+        assertEquals(CharacterIntensity.NORMAL, session.intensity(take, 1.0))
+        session.escalation.recordResistance()
+        assertEquals(CharacterIntensity.NORMAL, session.intensity(take, 1.0))
+        session.escalation.recordResistance()
+        assertNull(session.intensity(take, 0.0))
+        assertEquals(CharacterIntensity.STRONG, session.intensity(take, 1.0))
+        session.reset()
+        assertEquals(CharacterIntensity.GENTLE, session.intensity(take, 0.0))
+        session.shown(CharacterIntensity.GENTLE)
+        assertEquals(CharacterIntensity.NORMAL, session.intensity(take, 1.0))
+    }
+    @Test fun brightDaytimeScenarioStartsWithNormalWhenApproved() {
+        val scene = InterventionContextTestBuilder.build(CategoryMinutesInput(youtubeShorts = 20),
+            lux = 250f, screenBrightness = 145, baseBedtimeHour = 23, baseBedtimeMinute = 30,
+            bedtimeOffsetMinutes = -600)
+        val input = scene.filmingInput(FilmTarget.SHORTS, "youtube", JevSettings(actualIntervention = true),
+            false, false, CoachingTone.SOFT)
+        val session = FilmingSession()
+        assertNull(input.gentle)
+        assertNull(session.intensity(input, 0.0))
+        assertEquals(CharacterIntensity.NORMAL, session.intensity(input, 1.0))
     }
     // Use the same HttpURLConnection Date parsing as the Android client without a live relay.
     private fun healthEndpoint(dateHeader: String?): URL = URL(null, "https://relay.test/health",
@@ -84,9 +114,11 @@ class JevFilmingTest {
         val calling = run(FilmTarget.SHORTS, calling = true)
         assertEquals("WRITING_COMMENT", writing.context.activityPhase)
         assertEquals("IN_CALL", calling.context.activityPhase)
-        assertEquals("댓글 작성 중", writing.holdReason(1.0))
-        assertEquals("통화 중", calling.holdReason(1.0))
+        assertEquals("댓글 작성 중", writing.holdReason())
+        assertEquals("통화 중", calling.holdReason())
+        assertNull(FilmingSession().intensity(writing, 1.0))
+        assertNull(FilmingSession().intensity(calling, 1.0))
         val observe = writing.copy(writing = false, settings = writing.settings.copy(actualIntervention = false))
-        assertEquals("관찰만 선택", observe.holdReason(1.0))
+        assertEquals("관찰만 선택", observe.holdReason())
     }
 }
