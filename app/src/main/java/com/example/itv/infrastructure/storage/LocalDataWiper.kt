@@ -6,13 +6,19 @@ import com.example.itv.data.local.ItvDatabase
 import com.example.itv.infrastructure.cloud.CloudSyncRepository
 import com.example.itv.infrastructure.cloud.DailyCloudBackupWorker
 import com.example.itv.infrastructure.coaching.UserCoachingSettingsStore
+import com.example.itv.infrastructure.coaching.WalkPostcardStore
 import com.example.itv.infrastructure.coaching.WeeklyMailboxStore
+import com.example.itv.infrastructure.customization.AppCustomizationStore
 import com.example.itv.infrastructure.equip.UserEquipStore
+import com.example.itv.infrastructure.guide.AppGuideTutorialPrefs
 import com.example.itv.infrastructure.reward.CalendarRewardStore
+import com.example.itv.infrastructure.reward.LevelRewardStore
+import com.example.itv.infrastructure.reward.StampInkStyleStore
 import com.example.itv.infrastructure.reward.UserRewardStore
 import com.example.itv.infrastructure.sleep.BedtimeMemoStore
 import com.example.itv.infrastructure.storage.shortform.ReelsUsageStore
 import com.example.itv.infrastructure.storage.shortform.ShortformDailyStore
+import com.example.itv.infrastructure.subscription.SubscriptionEntitlementStore
 import com.example.itv.infrastructure.support.SupportInquiryStore
 import com.example.itv.infrastructure.survey.UserSurveyStore
 import com.example.itv.infrastructure.theme.UserThemeStore
@@ -36,6 +42,7 @@ internal object LocalDataWiper {
     internal val SIGN_OUT_FILES_TO_DELETE = listOf(
         MonthlyUsageArchiveStore.FILE_NAME,
         WeeklyMailboxStore.FILE_NAME,
+        WalkPostcardStore.FILE_NAME,
         "shortform_personal_stats_v1.json",
         "reels_usage_v1.json",
         "shortform_daily_v1.json",
@@ -51,8 +58,12 @@ internal object LocalDataWiper {
 
     internal val SIGN_OUT_PREF_NAMES_TO_CLEAR = listOf(
         "itv_puppy_stamps_v1",
-        "itv_user_reward_store_v1",
+        UserRewardStore.PREF_NAME,
         CalendarRewardStore.PREF_NAME,
+        LevelRewardStore.PREF_NAME,
+        StampInkStyleStore.PREF_NAME,
+        AppGuideTutorialPrefs.PREF_NAME,
+        AppCustomizationStore.PREF_NAME,
         "itv_user_equip_store_v1",
         "user_coaching_settings_prefs",
         "itv_bedtime_memo",
@@ -128,8 +139,22 @@ internal object LocalDataWiper {
         runCatching { com.example.itv.infrastructure.sleep.SleepWakeCycleStore.clear(appCtx) }
         runCatching { UserRewardStore.reset(appCtx) }
         runCatching { CalendarRewardStore.reset(appCtx) }
+        runCatching { LevelRewardStore.reset(appCtx) }
+        runCatching { StampInkStyleStore.clearAll(appCtx) }
+        runCatching { AppGuideTutorialPrefs.reset(appCtx) }
+        runCatching { AppCustomizationStore.reset(appCtx) }
+        runCatching {
+            if (deleteDevTestingDb) {
+                SubscriptionEntitlementStore.reset(appCtx)
+            } else {
+                SubscriptionEntitlementStore.updateVerifiedBillingEntitlement(appCtx, active = false, planName = null)
+            }
+        }
         withTimeoutOrNull(1_500L) {
             runCatching { WeeklyMailboxStore.reset(appCtx) }
+        }
+        withTimeoutOrNull(1_500L) {
+            runCatching { WalkPostcardStore.clearAll(appCtx) }
         }
         runCatching { UserEquipStore.reset(appCtx) }
         runCatching { UserCoachingSettingsStore.getInstance(appCtx).reset() }
@@ -141,6 +166,7 @@ internal object LocalDataWiper {
         runCatching { SupportInquiryStore.reset(appCtx) }
         runCatching { UserSurveyStore.reset(appCtx) }
         runCatching { DailyCloudBackupWorker.cancel(appCtx) }
+        runCatching { com.example.itv.infrastructure.widget.ItvWidgetUpdater.resetForLogout(appCtx) }
 
         // 5. Synchronously clear target SharedPreferences files
         prefNames.forEach { prefName ->

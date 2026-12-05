@@ -16,6 +16,10 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
     </queries>
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -119,6 +123,19 @@
             <intent-filter>
                 <action android:name="com.example.itv.ACTION_STOP_GRAYSCALE" />
             </intent-filter>
+        </receiver>
+
+        <!-- 2x2 홈 화면 강아지 상태 & 스트릭 위젯 (Jetpack Glance) -->
+        <receiver
+            android:name=".presentation.widget.ItvStatusWidgetReceiver"
+            android:exported="true"
+            android:label="@string/itv_status_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/itv_status_widget_info" />
         </receiver>
     </application>
 </manifest>

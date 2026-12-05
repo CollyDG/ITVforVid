@@ -28,6 +28,7 @@ import com.example.itv.domain.coaching.TestCoachingPolicy
 import com.example.itv.domain.coaching.CharacterEscalationTracker
 import com.example.itv.domain.coaching.CharacterIntensity
 import com.example.itv.infrastructure.coaching.*
+import com.example.itv.infrastructure.sleep.AmbiguousSleepNotificationCoordinator
 
 class CoachingMonitorService : Service() {
     companion object {
@@ -438,8 +439,14 @@ class CoachingMonitorService : Service() {
                         if (jev.hasActiveOffer()) jev.respond("DISMISS")
                         else jev.suppressCurrentSession("RETRY_DISMISS")
                     }
-                    selectedAnimation("닫기") { removeOverlay(); clearNotificationOffer() }
-                    com.example.itv.composition.CoachingAccess.state(this, "$title 선택 · 충분한 휴식 전까지 재제안 안 함")
+                    val dismissResult = recordRealCoachingDismiss()
+                    val dismissSubline = com.example.itv.domain.coaching.DailyDismissPolicy.dropReactionSubline(dismissResult)
+                    selectedAnimation(
+                        title = "닫기",
+                        dismissSubline = dismissSubline,
+                        dismissIsAlert = !dismissResult.wasFree
+                    ) { removeOverlay(); clearNotificationOffer() }
+                    com.example.itv.composition.CoachingAccess.state(this, "$title 선택 · $dismissSubline")
                 }
             }
             return
@@ -556,8 +563,14 @@ class CoachingMonitorService : Service() {
                 activeMissionIntensity = null
                 currentRecommendation = null
                 missionController.state.clear()
-                selectedAnimation("닫기") { removeOverlay(); clearNotificationOffer() }
-                com.example.itv.composition.CoachingAccess.state(this, "$title 선택 · 충분한 휴식 전까지 재제안 안 함")
+                val dismissResult = recordRealCoachingDismiss()
+                val dismissSubline = com.example.itv.domain.coaching.DailyDismissPolicy.dropReactionSubline(dismissResult)
+                selectedAnimation(
+                    title = "닫기",
+                    dismissSubline = dismissSubline,
+                    dismissIsAlert = !dismissResult.wasFree
+                ) { removeOverlay(); clearNotificationOffer() }
+                com.example.itv.composition.CoachingAccess.state(this, "$title 선택 · $dismissSubline")
             }
         }
         // Feedback waits until the reaction windows and any rest mission have finished.
@@ -702,8 +715,19 @@ class CoachingMonitorService : Service() {
             sameForeground &&
             JevCandidatePolicy.canContinueDisplayed(settings.revision,jev.store.settings.value,original,currentContext)
     }
+    private fun recordRealCoachingDismiss(): com.example.itv.domain.coaching.DailyDismissRecordResult {
+        val result = com.example.itv.infrastructure.coaching.DailyDismissStore.getInstance(this).recordDismiss()
+        com.example.itv.infrastructure.storage.CalendarHealthLoader.clearCache()
+        return result
+    }
+
     private var reactionInProgress=false
-    private fun selectedAnimation(title: String, finished: () -> Unit) {
+    private fun selectedAnimation(
+        title: String,
+        dismissSubline: String? = null,
+        dismissIsAlert: Boolean = false,
+        finished: () -> Unit
+    ) {
         val root = overlay
         if (root == null) {
             finished()
@@ -721,7 +745,16 @@ class CoachingMonitorService : Service() {
             TestCoachingPolicy.calculateRestMs(useJev, usageClock.usedMs)
         }
         val restSec = restMs / 1000L
-        overlayFactory.playReaction(root,title,reminderSec,prepSec,restSec,currentRecommendation) {
+        overlayFactory.playReaction(
+            root = root,
+            title = title,
+            reminderSeconds = reminderSec,
+            prepareSeconds = prepSec,
+            restSeconds = restSec,
+            recommendation = currentRecommendation,
+            dismissSubline = dismissSubline,
+            dismissIsAlert = dismissIsAlert
+        ) {
             if(overlay===root && running) {
                 reactionInProgress=false
                 finished()
@@ -1169,11 +1202,27 @@ class CoachingMonitorService : Service() {
             }
         } else if (wake == com.example.itv.domain.coaching.TestMissionWake.SUCCESS) {
             val rewardEligible = missionController.state.rewardEligible
+            val completedRestSeconds = maxOf(
+                missionController.state.accumulatedRestMs,
+                missionController.state.requiredRestMs
+            ) / 1000L
             handler.removeCallbacks(missionResumeTimeout)
             clearPersistentRestHudState()
             onMissionRestSuccess()
-            if (!rewardEligible) {
-                // 미션을 수락하지 않고 강한 개입 중 화면을 꺼서 자동 휴식한 경우 보상을 지급하지 않습니다.
+            if (rewardEligible) {
+                // 수락된 휴식 미션 완료 시에만 산책 횟수와 휴식 시간을 누적하고, 새 코스 해금 회차에 엽서를 배달합니다 (Firestore 호출 0회)
+                val appCtx = applicationContext
+                jevUiScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        com.example.itv.infrastructure.coaching.WalkPostcardStore
+                            .recordCompletedRestAndDeliverPostcard(
+                                context = appCtx,
+                                restDurationSeconds = completedRestSeconds,
+                            )
+                    }
+                }
+            } else {
+                // 미션을 수락하지 않고 강한 개입 중 화면을 꺼서 자동 휴식한 경우 보상 및 산책 카운트를 지급하지 않습니다.
                 missionController.completionDisplayed()
                 currentRecommendation = null
                 activeMissionIntensity = null
@@ -1231,6 +1280,12 @@ class CoachingMonitorService : Service() {
         val (box, params) = overlayFactory.completion(currentRecommendation, ::dismissCompletion)
         try {
             wm.addView(box, params); completionView = box
+            // 오버레이 모드에서도 알림 전용 모드와 동일하게 완료 표시 시점에 보상을 즉시 확정하여
+            // 탭 전에 오버레이가 닫히더라도 EXP·포인트가 유실되지 않도록 합니다.
+            val isStrongMission = missionController.state.isStrong ||
+                currentRecommendation?.isFacedownRequired == true
+            val grant = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(this, isStrongMission)
+            overlayFactory.setCompletionReward(box, grant)
             missionController.completionDisplayed()
             overlayFactory.attachControls(box)
         } catch (_: Exception) {
@@ -1686,17 +1741,25 @@ class CoachingMonitorService : Service() {
                 checkRetry()
                 if (feedbackView != null && (!using || !canShowJevFeedback())) dismissJevFeedback()
                 maybeShowJevFeedback()
+                val overlayOrMissionActive = overlay != null ||
+                    feedbackView != null ||
+                    completionView != null ||
+                    missionController.state.id != null ||
+                    reactionInProgress ||
+                    retryPending ||
+                    retryVisible ||
+                    bedtimeCareController.isDialogShowing()
                 WeeklyMailboxNotificationCoordinator.onMonitorTick(
                     context = this@CoachingMonitorService,
                     scope = jevUiScope,
-                    isCoachingOverlayOrMissionActive = overlay != null ||
-                        feedbackView != null ||
-                        completionView != null ||
-                        missionController.state.id != null ||
-                        reactionInProgress ||
-                        retryPending ||
-                        retryVisible ||
-                        bedtimeCareController.isDialogShowing(),
+                    isCoachingOverlayOrMissionActive = overlayOrMissionActive,
+                    isWritingActive = isWriting,
+                    currentForegroundPkg = fgPkg,
+                )
+                AmbiguousSleepNotificationCoordinator.onMonitorTick(
+                    context = this@CoachingMonitorService,
+                    scope = jevUiScope,
+                    isCoachingOverlayOrMissionActive = overlayOrMissionActive,
                     isWritingActive = isWriting,
                     currentForegroundPkg = fgPkg,
                 )
@@ -3824,8 +3887,12 @@ class CoachingMonitorService : Service() {
     }
 
     private fun postMissionCompleteNotification(grant: com.example.itv.domain.reward.RewardGrantResult) {
-        val levelSuffix = if (grant.didLevelUp) " · 🎉 Lv.${grant.newLevel} 레벨업!" else ""
-        val text = "잘 쉬었어요! +${grant.expGained} EXP · +${grant.pointsGained}P 적립$levelSuffix"
+        val text = if (grant.dailyCapReached) {
+            "푹 쉬어줘서 고마워요! 오늘 휴식 보너스(${grant.dailyRewardCap}회)는 모두 챙겼어요 🐾"
+        } else {
+            val levelSuffix = if (grant.didLevelUp) " · 🎉 Lv.${grant.newLevel} 레벨업!" else ""
+            "잘 쉬었어요! +${grant.expGained} EXP · +${grant.pointsGained}P 적립$levelSuffix"
+        }
         val openApp = PendingIntent.getActivity(
             this,
             7103,

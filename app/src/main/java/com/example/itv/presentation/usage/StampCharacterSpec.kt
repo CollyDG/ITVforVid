@@ -1,7 +1,12 @@
 package com.example.itv.presentation.usage
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path as AndroidPath
 import androidx.annotation.DrawableRes
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -147,12 +152,28 @@ internal object StampCharacterRegistry {
 }
 
 /**
+ * Seated puppy body sprite layers built directly from the artist's `itv_gallop_front_06` sprite
+ * and tone-mapped through the exact same pipeline as [StampCharacterBitmapCache.getFrontGallopFrames]:
+ * - [frontBody]: Symmetrical upright torso + two planted front legs (100% real `06` pixels)
+ * - [hindLegs]: Tucked seated hind haunches ending in real cropped `06` paws
+ * - [tail]: Real artist-drawn fluffy cloud tail extracted from `06` at the seated left hip
+ */
+internal data class SeatedBodySprites(
+    val frontBody: ImageBitmap,
+    val hindLegs: ImageBitmap,
+    val tail: ImageBitmap,
+    val tailPivotNx: Float = 136f / 400f,
+    val tailPivotNy: Float = 292f / 400f
+)
+
+/**
  * Per-character thread-safe bitmap cache keyed by [StampCharacterSpec.id], providing:
  * 1. Pure monochrome ink-outline silhouettes for `DailyHealthStampBadge`
  * 2. Clean solid-fur + crisp-outline blank heads for `DailyStampRitualOverlay`
  * 3. Clean open-neck back-of-head silhouettes for the walk-away back view
  * 4. Clean blank-face, pure-white + crisp-outline intervention front-gallop sprite frames
  *    (`itv_gallop_front_01..06` + `00`) ready for dynamic 5-tier live expressions!
+ * 5. Matching kitbashed [SeatedBodySprites] built directly from `itv_gallop_front_06`!
  *
  * Call [preload] from a background thread (`Dispatchers.Default`) to warm all bitmaps off-thread
  * with zero UI jank.
@@ -163,6 +184,7 @@ internal object StampCharacterBitmapCache {
     private val simpleBackHeadCache = ConcurrentHashMap<String, ImageBitmap>()
     private val frontGallopCache = ConcurrentHashMap<String, List<ImageBitmap>>()
     private val arriveLeapCache = ConcurrentHashMap<String, ImageBitmap>()
+    private val seatedBodyCache = ConcurrentHashMap<String, SeatedBodySprites>()
 
     // Fast precomputed gamma lookup tables (replaces ~250k Math.pow calls inside pixel loops!)
     private val stampGammaLut = FloatArray(256) { i -> (i / 255f).toDouble().pow(0.54).toFloat() }
@@ -176,6 +198,7 @@ internal object StampCharacterBitmapCache {
     fun getCachedSimpleBackHead(specId: String): ImageBitmap? = simpleBackHeadCache[specId]
     fun getCachedFrontGallopFrames(specId: String): List<ImageBitmap>? = frontGallopCache[specId]
     fun getCachedArriveLeapFrame(specId: String): ImageBitmap? = arriveLeapCache[specId]
+    fun getCachedSeatedBodySprites(specId: String): SeatedBodySprites? = seatedBodyCache[specId]
 
     /**
      * Decodes [StampCharacterSpec.faceDrawableRes] ONCE at an optimal render resolution (420px wide)
@@ -260,6 +283,18 @@ internal object StampCharacterBitmapCache {
         spec: StampCharacterSpec
     ): ImageBitmap? = runCatching {
         val raw = BitmapFactory.decodeResource(context.resources, resId) ?: return null
+        scaleAndToneMapSprite(raw, spec, neckCutFraction = 0.505f)
+    }.getOrNull()
+
+    /**
+     * Scales [raw] down to at most 360px (recycling [raw]) and maps luminance into the exact
+     * pure-white fur + crisp warm-dark outline palette used across all live gallop frames.
+     */
+    private fun scaleAndToneMapSprite(
+        raw: Bitmap,
+        spec: StampCharacterSpec,
+        neckCutFraction: Float
+    ): ImageBitmap {
         val maxDim = 360
         val maxSide = maxOf(raw.width, raw.height).coerceAtLeast(1)
         val scaled = if (maxSide > maxDim) {
@@ -292,7 +327,7 @@ internal object StampCharacterBitmapCache {
 
         val threshold = spec.liveOutlineThreshold
         val invSpread = 1f / spec.liveOutlineSpread.coerceAtLeast(1f)
-        val neckCutY = (h * 0.505f).roundToInt()
+        val neckCutY = (h * neckCutFraction).roundToInt().coerceIn(0, h)
         val outPixels = IntArray(total)
 
         for (py in neckCutY until h) {
@@ -319,8 +354,193 @@ internal object StampCharacterBitmapCache {
 
         val out = createBitmap(w, h)
         out.setPixels(outPixels, 0, w, 0, 0, w, h)
-        out.asImageBitmap()
+        return out.asImageBitmap()
+    }
+
+    /**
+     * Exact outer right-torso pixel boundary on the 400x400 `itv_gallop_front_06` sprite so we
+     * cleanly separate the torso/front-leg pixels from the adjacent fluffy cloud tail with zero
+     * stray pixels on either side.
+     */
+    private fun rightTorsoBoundX(py: Int): Int = when {
+        py <= 214 -> 264
+        py <= 244 -> 264 + ((py - 214) * 5f / 30f).roundToInt()
+        py <= 260 -> 269
+        py <= 286 -> 269 - ((py - 260) * 5f / 26f).roundToInt()
+        else -> 264
+    }
+
+    /**
+     * Builds the 3-layer [SeatedBodySprites] directly from `itv_gallop_front_06` (the final walk
+     * frame) so the seated puppy shares 100% identical front legs, paws, toe ticks, torso width,
+     * fluffy cloud tail, fur color, and charcoal pencil outline weight with the walking sprite.
+     */
+    private fun buildSeatedBodySprites(
+        context: Context,
+        spec: StampCharacterSpec
+    ): SeatedBodySprites? = runCatching {
+        val resId = spec.frontGallopDrawables.lastOrNull() ?: return null
+        val decoded = BitmapFactory.decodeResource(context.resources, resId) ?: return null
+        val dim = 400
+        val base = if (decoded.width != dim || decoded.height != dim) {
+            decoded.scale(dim, dim, filter = true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        val src = IntArray(dim * dim)
+        base.getPixels(src, 0, dim, 0, 0, dim, dim)
+        base.recycle()
+
+        // 1) Front body: mirror the clean right torso + planted front leg across center seam x=196
+        //    so BOTH straight front legs, chest V-cleft, and rounded paws with 2 tall toe lines
+        //    are 100% real artist pixels from `itv_gallop_front_06`.
+        val neckCutY = 202
+        val seamX = 196
+        val centerX = 200
+        val frontRaw = IntArray(dim * dim)
+        for (py in neckCutY until dim) {
+            val row = py * dim
+            val maxX = rightTorsoBoundX(py)
+            for (srcX in seamX..maxX) {
+                val pixel = src[row + srcX]
+                val dx = srcX - seamX
+                val dstR = centerX + dx
+                val dstL = centerX - dx
+                if (dstR < dim) frontRaw[row + dstR] = pixel
+                if (dstL >= 0) frontRaw[row + dstL] = pixel
+            }
+        }
+        val frontBmp = createBitmap(dim, dim).apply {
+            setPixels(frontRaw, 0, dim, 0, 0, dim, dim)
+        }
+
+        // 2) Fluffy cloud tail: extract the real tail pixels (x >= rightTorsoBoundX - 2, y = 212..290)
+        //    and mirror horizontally onto the seated left hip (cleanly below the floppy ear & above hind paw).
+        val tailRaw = IntArray(dim * dim)
+        for (py in 212..290) {
+            val row = py * dim
+            val startX = (rightTorsoBoundX(py) - 2).coerceAtLeast(0)
+            val dstY = 292 + (py - 268)
+            val dstRow = dstY * dim
+            for (srcX in startX..340) {
+                val pixel = src[row + srcX]
+                if (((pixel ushr 24) and 0xFF) < 32) continue
+                val dstX = 138 - (srcX - 266)
+                if (dstX in 0 until dim) {
+                    tailRaw[dstRow + dstX] = pixel
+                }
+            }
+        }
+        val tailBmp = createBitmap(dim, dim).apply {
+            setPixels(tailRaw, 0, dim, 0, 0, dim, dim)
+        }
+
+        // 3) Seated hind legs (front-view sitting dog anatomy): compact tucked thighs & hind paws
+        //    mostly occluded behind the two straight front legs (`frontBody` covers x = 138..262),
+        //    so only a soft rounded haunch curve & dainty outer paw tip peek naturally from behind!
+        val pawMinX = 193
+        val pawMaxX = 259
+        val pawMinY = 351
+        val pawMaxY = 386
+        val pawW = pawMaxX - pawMinX + 1
+        val pawH = pawMaxY - pawMinY + 1
+        val pawPixels = IntArray(pawW * pawH)
+        for (y in 0 until pawH) {
+            val srcRow = (pawMinY + y) * dim
+            val dstRow = y * pawW
+            val topFade = if (y < 7) (y + 1) / 7f else 1f
+            for (x in 0 until pawW) {
+                val pixel = src[srcRow + pawMinX + x]
+                val a = (pixel ushr 24) and 0xFF
+                if (a < 32) continue
+                val r = (pixel ushr 16) and 0xFF
+                val g = (pixel ushr 8) and 0xFF
+                val b = pixel and 0xFF
+                val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                // Softly fade only the top 6px of dark ankle strokes so they blend seamlessly into the thigh
+                val outA = if (topFade < 1f && lum < 210f) {
+                    (a * topFade).roundToInt().coerceIn(0, 255)
+                } else {
+                    a
+                }
+                pawPixels[dstRow + x] = (outA shl 24) or (pixel and 0x00FFFFFF)
+            }
+        }
+        val pawCropBmp = createBitmap(pawW, pawH).apply {
+            setPixels(pawPixels, 0, pawW, 0, 0, pawW, pawH)
+        }
+
+        val hindBmp = createBitmap(dim, dim)
+        val hindCanvas = AndroidCanvas(hindBmp)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFFFFFFFF.toInt()
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xFF3A3A3A.toInt()
+            strokeWidth = 5.6f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        fun drawSeatedHaunch(isLeft: Boolean) {
+            fun fx(x: Float): Float = if (isLeft) x else dim - x
+            // Compact pear-shaped lower thigh hugging closely behind the lower torso/front leg
+            val fillPath = AndroidPath().apply {
+                moveTo(fx(148f), 290f)
+                cubicTo(fx(122f), 296f, fx(111f), 324f, fx(116f), 353f)
+                lineTo(fx(148f), 362f)
+                close()
+            }
+            hindCanvas.drawPath(fillPath, fillPaint)
+
+            // Stamp the real artist-drawn paw tucked deep behind the front leg (center x=136 vs leg edge x=138)
+            // so the inner ~60% is naturally hidden behind the front leg and only the outer paw tip peeks out!
+            val pawScale = 0.78f
+            val m = Matrix().apply {
+                postTranslate(-pawW * 0.5f, -pawH * 0.5f)
+                if (isLeft) {
+                    postScale(-pawScale, pawScale)
+                    postTranslate(136f, 359f)
+                } else {
+                    postScale(pawScale, pawScale)
+                    postTranslate(dim - 136f, 359f)
+                }
+            }
+            hindCanvas.drawBitmap(pawCropBmp, m, bmpPaint)
+
+            // Smooth outer thigh stroke flowing tangentially into the peeking outer paw edge
+            val outerStrokePath = AndroidPath().apply {
+                moveTo(fx(142f), 291f)
+                cubicTo(fx(122f), 297f, fx(111f), 324f, fx(116f), 352f)
+            }
+            hindCanvas.drawPath(outerStrokePath, strokePaint)
+        }
+
+        drawSeatedHaunch(isLeft = true)
+        drawSeatedHaunch(isLeft = false)
+        pawCropBmp.recycle()
+
+        SeatedBodySprites(
+            frontBody = scaleAndToneMapSprite(frontBmp, spec, neckCutFraction = 0.505f),
+            hindLegs = scaleAndToneMapSprite(hindBmp, spec, neckCutFraction = 0f),
+            tail = scaleAndToneMapSprite(tailBmp, spec, neckCutFraction = 0f)
+        )
     }.getOrNull()
+
+    fun getSeatedBodySprites(context: Context, spec: StampCharacterSpec): SeatedBodySprites? {
+        seatedBodyCache[spec.id]?.let { return it }
+        synchronized(this) {
+            seatedBodyCache[spec.id]?.let { return it }
+            return buildSeatedBodySprites(context, spec)?.also {
+                seatedBodyCache[spec.id] = it
+            }
+        }
+    }
 
     fun getFrontGallopFrames(context: Context, spec: StampCharacterSpec): List<ImageBitmap> {
         frontGallopCache[spec.id]?.let { return it }

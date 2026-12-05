@@ -21,11 +21,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.example.itv.domain.reward.MonthlyChestTier
 import kotlin.math.PI
 import kotlin.math.abs
@@ -54,56 +56,59 @@ internal data class ChestPalette(
 )
 
 internal fun paletteForChest(tier: MonthlyChestTier): ChestPalette = when (tier) {
+    // 1단계: 나무 상자 (따뜻한 오크 원목 판자 + 무광 검정 무쇠 철띠)
     MonthlyChestTier.BRONZE -> ChestPalette(
-        bodyTop = Color(0xFFA97040),
-        bodyBottom = Color(0xFF7B4A24),
-        lidTop = Color(0xFFB97E4B),
-        lidBottom = Color(0xFF8A552C),
-        trimLight = Color(0xFFE5A46C),
-        trimMid = Color(0xFFC87D44),
-        trimDark = Color(0xFF8B4C23),
-        lockLight = Color(0xFFE7A972),
-        lockDark = Color(0xFFB16733),
-        gemColor = Color(0xFFE5A46C),
-        gemHighlight = Color(0xFFFFE1B8),
+        bodyTop = Color(0xFFC6864C),
+        bodyBottom = Color(0xFF7D4821),
+        lidTop = Color(0xFFDC9E60),
+        lidBottom = Color(0xFF935629),
+        trimLight = Color(0xFF838C96),
+        trimMid = Color(0xFF535B64),
+        trimDark = Color(0xFF2E3339),
+        lockLight = Color(0xFF969FA8),
+        lockDark = Color(0xFF4D555E),
+        gemColor = Color(0xFFD69454),
+        gemHighlight = Color(0xFFFFE4BC),
         glowInner = Color(0xFFFFE58A),
         glowOuter = Color(0x00FFBE42),
-        badgeBg = Color(0xFFF6E7D8),
-        badgeAccent = Color(0xFFB86B32)
+        badgeBg = Color(0xFFF5E6D5),
+        badgeAccent = Color(0xFF9B5C28)
     )
+    // 2단계: 은 상자 (깊은 미드나잇 스틸 패널 + 밝은 브러시드 은장 프레임 + 사파이어 보석)
     MonthlyChestTier.SILVER -> ChestPalette(
-        bodyTop = Color(0xFF4B8491),
-        bodyBottom = Color(0xFF2B5662),
-        lidTop = Color(0xFF5A96A3),
-        lidBottom = Color(0xFF336572),
-        trimLight = Color(0xFFEBF3F7),
-        trimMid = Color(0xFFC2D2DC),
-        trimDark = Color(0xFF7B93A3),
-        lockLight = Color(0xFFF0F6FA),
-        lockDark = Color(0xFF9EB3C0),
-        gemColor = Color(0xFF3AD2E3),
-        gemHighlight = Color(0xFFC8FAFF),
-        glowInner = Color(0xFF8BF3FF),
+        bodyTop = Color(0xFF3E5B74),
+        bodyBottom = Color(0xFF1E3245),
+        lidTop = Color(0xFF4F718E),
+        lidBottom = Color(0xFF273E54),
+        trimLight = Color(0xFFFFFFFF),
+        trimMid = Color(0xFFC8D7E4),
+        trimDark = Color(0xFF6C8497),
+        lockLight = Color(0xFFF9FDFF),
+        lockDark = Color(0xFF8AA2B5),
+        gemColor = Color(0xFF34D7F5),
+        gemHighlight = Color(0xFFD9FCFF),
+        glowInner = Color(0xFF8CF2FF),
         glowOuter = Color(0x0032D4EA),
-        badgeBg = Color(0xFFE3F2F6),
-        badgeAccent = Color(0xFF2E7C8F)
+        badgeBg = Color(0xFFE4F0F7),
+        badgeAccent = Color(0xFF346B8A)
     )
+    // 3단계: 황동 상자 (고급 버건디 마호가니 패널 + 화려한 앤티크 황동/황금 장식 + 루비 보석)
     MonthlyChestTier.GOLD -> ChestPalette(
-        bodyTop = Color(0xFF9A3573),
-        bodyBottom = Color(0xFF641B4D),
-        lidTop = Color(0xFFB14386),
-        lidBottom = Color(0xFF76215B),
-        trimLight = Color(0xFFFFEE85),
-        trimMid = Color(0xFFF7C234),
-        trimDark = Color(0xFFC47A08),
-        lockLight = Color(0xFFFFF08A),
-        lockDark = Color(0xFFDF9312),
-        gemColor = Color(0xFF4CAEFF),
-        gemHighlight = Color(0xFFCBEAFF),
+        bodyTop = Color(0xFF8E223A),
+        bodyBottom = Color(0xFF4D0E1F),
+        lidTop = Color(0xFFA82C47),
+        lidBottom = Color(0xFF611428),
+        trimLight = Color(0xFFFFF4A3),
+        trimMid = Color(0xFFE0AD2C),
+        trimDark = Color(0xFF8B5808),
+        lockLight = Color(0xFFFFF299),
+        lockDark = Color(0xFFBE8110),
+        gemColor = Color(0xFFF04174),
+        gemHighlight = Color(0xFFFFD0DF),
         glowInner = Color(0xFFFFF08C),
         glowOuter = Color(0x00FFB72B),
-        badgeBg = Color(0xFFFFF2D6),
-        badgeAccent = Color(0xFFC98007)
+        badgeBg = Color(0xFFFDF0D0),
+        badgeAccent = Color(0xFFB57408)
     )
 }
 
@@ -123,11 +128,12 @@ private object StaticChestArtworkCache {
         widthPx: Int,
         heightPx: Int,
         density: Density,
-        layoutDirection: LayoutDirection
+        layoutDirection: LayoutDirection,
+        restUnlockedLockOnGround: Boolean = false
     ): ImageBitmap {
         val openKey = (openProgress * 100f).roundToInt()
         val lockKey = (lockPopProgress * 100f).roundToInt()
-        val key = "chest|${tier.name}|$openKey|$lockKey|$dimmed|${widthPx}x${heightPx}"
+        val key = "chest|${tier.name}|$openKey|$lockKey|$dimmed|$restUnlockedLockOnGround|${widthPx}x${heightPx}"
         cache.get(key)?.let { return it }
 
         val bitmap = ImageBitmap(widthPx, heightPx, ImageBitmapConfig.Argb8888)
@@ -143,7 +149,8 @@ private object StaticChestArtworkCache {
                 openProgress = openProgress,
                 lockPopProgress = lockPopProgress,
                 glowPhase = 0f,
-                dimmed = dimmed
+                dimmed = dimmed,
+                restUnlockedLockOnGround = restUnlockedLockOnGround
             )
         }
         cache.put(key, bitmap)
@@ -193,7 +200,8 @@ internal fun MonthlyRewardChestIllustration(
     modifier: Modifier = Modifier,
     lockPopProgress: Float = 0f,
     glowPhase: Float = 0f,
-    dimmed: Boolean = false
+    dimmed: Boolean = false,
+    restUnlockedLockOnGround: Boolean = false
 ) {
     val clampedOpen = openProgress.coerceIn(0f, 1f)
     val clampedLock = lockPopProgress.coerceIn(0f, 1f)
@@ -212,7 +220,8 @@ internal fun MonthlyRewardChestIllustration(
                     widthPx = wPx,
                     heightPx = hPx,
                     density = this,
-                    layoutDirection = layoutDirection
+                    layoutDirection = layoutDirection,
+                    restUnlockedLockOnGround = restUnlockedLockOnGround
                 )
                 val dstSize = IntSize(wPx, hPx)
                 onDrawBehind {
@@ -229,7 +238,8 @@ internal fun MonthlyRewardChestIllustration(
             openProgress = clampedOpen,
             lockPopProgress = clampedLock,
             glowPhase = glowPhase,
-            dimmed = dimmed
+            dimmed = dimmed,
+            restUnlockedLockOnGround = restUnlockedLockOnGround
         )
     }
 }
@@ -385,11 +395,6 @@ private val SparkleAnglesDeg = floatArrayOf(
     -172f, -140f, -108f, -74f, -40f, -10f,
     18f, 162f, -118f, -82f, -48f
 )
-private val SparkleDistMultipliers = floatArrayOf(
-    1.28f, 1.56f, 1.44f, 1.60f, 1.32f,
-    1.78f, 1.94f, 1.86f, 1.98f, 1.82f, 1.72f,
-    1.46f, 1.48f, 2.18f, 2.24f, 2.12f
-)
 private val SparkleSizeMultipliers = floatArrayOf(
     0.032f, 0.044f, 0.038f, 0.046f, 0.034f,
     0.028f, 0.040f, 0.048f, 0.042f, 0.036f, 0.030f,
@@ -432,16 +437,16 @@ internal data class ChestGeometry(
 internal fun computeChestGeometry(bounds: Rect): ChestGeometry {
     val u = minOf(bounds.width, bounds.height)
     val cx = bounds.center.x
-    val chestW = u * 0.68f
-    val baseH = u * 0.30f
-    val lidH = u * 0.21f
-    val rimH = baseH * 0.20f
+    val chestW = u * 0.74f
+    val baseH = u * 0.33f
+    val lidH = u * 0.24f
+    val rimH = baseH * 0.21f
     val chestLeft = cx - chestW * 0.5f
-    val baseBottom = bounds.top + bounds.height * 0.87f
+    val baseBottom = bounds.top + bounds.height * 0.89f
     val baseTop = baseBottom - baseH
-    val lockCenter = Offset(cx, baseTop + rimH * 1.18f)
-    val lockWidth = chestW * 0.295f
-    val lockHeight = u * 0.118f
+    val lockCenter = Offset(cx, baseTop + rimH * 1.15f)
+    val lockWidth = chestW * 0.305f
+    val lockHeight = u * 0.128f
     val keyholeRadius = lockHeight * 0.145f
     val keyholeCenter = Offset(lockCenter.x, lockCenter.y - keyholeRadius * 0.12f)
     return ChestGeometry(
@@ -475,7 +480,8 @@ internal fun DrawScope.drawMonthlyRewardChest(
     silhouetteRiseProgress: Float = openProgress,
     scratch: ChestDrawScratch = DefaultChestDrawScratch,
     bounds: Rect = Rect(0f, 0f, size.width, size.height),
-    shackleUnlockProgress: Float = 0f
+    shackleUnlockProgress: Float = 0f,
+    restUnlockedLockOnGround: Boolean = false
 ) {
     val palette = paletteForChest(tier)
     val lightSpec = mysteryLightSpecFor(tier)
@@ -489,34 +495,48 @@ internal fun DrawScope.drawMonthlyRewardChest(
     val chestLeft = geo.chestLeft
     val baseBottom = geo.baseBottom
     val baseTop = geo.baseTop
-    val strokeW = (u * 0.027f).coerceIn(1.3f, 4.2f)
-    val contentAlpha = if (dimmed) 0.58f else 1f
+    val strokeW = (u * 0.024f).coerceIn(1.5.dp.toPx(), 4.4.dp.toPx())
+    val outerStrokeW = strokeW * 1.04f
+    val contentAlpha = if (dimmed) 0.88f else 1f
 
     val clampedOpen = openProgress.coerceIn(0f, 1f)
     val clampedRise = silhouetteRiseProgress.coerceIn(0f, 1f)
     val clampedShackle = shackleUnlockProgress.coerceIn(0f, 1f)
-    val pulse = 0.94f + 0.06f * sin(glowPhase * 2f * PI.toFloat())
-    val floatBob = sin(glowPhase * 2f * PI.toFloat()) * u * 0.014f * clampedRise
-    // Silhouette starts tucked down INSIDE the dark chest cavity at rise=0, then ascends smoothly!
-    val silhouetteCenter = Offset(
+    val pulse = 0.95f + 0.05f * sin(glowPhase * 2f * PI.toFloat())
+    val treasurePeakH = u * when (tier) {
+        MonthlyChestTier.BRONZE -> 0.068f
+        MonthlyChestTier.SILVER -> 0.145f
+        MonthlyChestTier.GOLD -> 0.235f
+    }
+    val treasureReveal = (clampedOpen * 0.42f + clampedRise * 0.58f).coerceIn(0f, 1f)
+    // Radiant focus sits nestled directly inside the piled treasure mound!
+    val treasureFocusCenter = Offset(
         x = cx,
-        y = baseTop + u * 0.045f - u * (0.055f + lightSpec.riseHeightFactor) * clampedRise + floatBob
+        y = baseTop - treasurePeakH * 0.52f * treasureReveal
     )
 
     // =========================================================================
-    // LAYER 1 (DEEPEST BACK): Ground shadow & wide background volumetric rays
+    // LAYER 1 (DEEPEST BACK): Ground shadow & warm treasure aura behind open chest
     // =========================================================================
     drawOval(
-        color = Color(0xFF2B231E).copy(alpha = 0.18f * contentAlpha),
-        topLeft = Offset(chestLeft - chestW * 0.07f, baseBottom - u * 0.042f),
-        size = Size(chestW * 1.14f, u * 0.115f)
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color(0xFF1F1713).copy(alpha = 0.28f * contentAlpha),
+                Color(0xFF1F1713).copy(alpha = 0.10f * contentAlpha),
+                Color.Transparent
+            ),
+            center = Offset(cx, baseBottom + u * 0.015f),
+            radius = chestW * 0.62f
+        ),
+        topLeft = Offset(chestLeft - chestW * 0.10f, baseBottom - u * 0.042f),
+        size = Size(chestW * 1.20f, u * 0.125f)
     )
 
     if (clampedOpen > 0.04f) {
-        val lightStrength = (clampedOpen * 0.40f + clampedRise * 0.60f).coerceIn(0f, 1f) * contentAlpha
+        val lightStrength = (clampedOpen * 0.35f + clampedRise * 0.45f).coerceIn(0f, 0.80f) * contentAlpha
         drawMysteryBackRaysAndHalo(
             spec = lightSpec,
-            origin = silhouetteCenter,
+            origin = treasureFocusCenter,
             u = u,
             strength = lightStrength,
             glowPhase = glowPhase,
@@ -525,99 +545,126 @@ internal fun DrawScope.drawMonthlyRewardChest(
         )
     }
 
+    // Shared vertical band width so base box, closed lid, and open lid align 0.0px!
+    val bandW = chestW * when (tier) {
+        MonthlyChestTier.BRONZE -> 0.095f // 소박한 얇은 무쇠 철띠
+        MonthlyChestTier.SILVER -> 0.125f // 두툼한 은장 방어 프레임
+        MonthlyChestTier.GOLD -> 0.138f   // 중후한 이중 베벨 황동 장식 프레임
+    }
+
     // =========================================================================
     // LAYER 2 (BEHIND INTERIOR): Single continuous hinged lid — rear-swing phase (open >= 0.28)
+    // Anchored 0.0px flush to chestLeft..chestRight with clipped uniform metal framing!
     // =========================================================================
     val lidPivotSplit = 0.28f
     if (clampedOpen >= lidPivotSplit) {
         val backT = ((clampedOpen - lidPivotSplit) / (1f - lidPivotSplit)).coerceIn(0f, 1f)
-        val openLidTop = baseTop - lidH * (0.14f + 1.12f * backT)
-        val openLidBottom = baseTop + u * 0.015f
-        val flareX = chestW * 0.032f * backT
-        val lidInset = chestW * 0.025f * backT
+        val tierDomeFactor = when (tier) {
+            MonthlyChestTier.BRONZE -> 0.94f
+            MonthlyChestTier.SILVER -> 1.04f
+            MonthlyChestTier.GOLD -> 1.18f
+        }
+        val openLidTop = baseTop - lidH * tierDomeFactor * (0.18f + 1.12f * backT)
+        val openLidBottom = baseTop + u * 0.012f
+        val topFlareX = chestW * 0.016f * backT
+        val archShoulderY = openLidTop + lidH * 0.34f * backT
+        val archCtrlY = openLidTop - lidH * 0.16f * backT
+
         val openLidPath = scratch.primaryPath.apply {
             rewind()
-            moveTo(chestLeft + lidInset, openLidBottom)
-            lineTo(chestLeft - flareX, openLidTop + lidH * 0.30f * backT)
-            quadraticTo(
-                cx,
-                openLidTop - lidH * 0.22f * backT,
-                chestLeft + chestW + flareX,
-                openLidTop + lidH * 0.30f * backT
-            )
-            lineTo(chestLeft + chestW - lidInset, openLidBottom)
+            moveTo(chestLeft, openLidBottom)
+            lineTo(chestLeft - topFlareX, archShoulderY)
+            quadraticTo(cx, archCtrlY, chestLeft + chestW + topFlareX, archShoulderY)
+            lineTo(chestLeft + chestW, openLidBottom)
             close()
         }
-        drawPath(
-            path = openLidPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(palette.lidTop, palette.lidBottom),
-                startY = openLidTop,
-                endY = openLidBottom
-            ),
-            alpha = contentAlpha
-        )
 
-        // Inner underside of the swung-back lid bathed in reflected light from the mystery object!
-        if (backT > 0.06f) {
-            val innerCavity = scratch.secondaryPath.apply {
-                rewind()
-                moveTo(chestLeft + chestW * 0.07f, baseTop + u * 0.008f)
-                lineTo(chestLeft + chestW * 0.04f, openLidTop + lidH * 0.44f * backT)
-                quadraticTo(
-                    cx,
-                    openLidTop + lidH * 0.14f * backT,
-                    chestLeft + chestW * 0.96f,
-                    openLidTop + lidH * 0.44f * backT
-                )
-                lineTo(chestLeft + chestW * 0.93f, baseTop + u * 0.008f)
-                close()
-            }
-            drawPath(
-                path = innerCavity,
+        // Everything inside the open lid is strictly clipped to openLidPath so metal trim never skews!
+        clipPath(openLidPath) {
+            // 1) Outer metallic frame backing
+            drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF3A2215).copy(alpha = 0.66f * backT * contentAlpha),
-                        lightSpec.midColor.copy(alpha = 0.44f * backT * contentAlpha)
-                    ),
-                    startY = openLidTop + lidH * 0.16f * backT,
-                    endY = baseTop + u * 0.015f
-                )
+                    colors = listOf(palette.trimLight, palette.trimMid, palette.trimDark),
+                    startY = openLidTop - lidH * 0.18f,
+                    endY = openLidBottom
+                ),
+                topLeft = Offset(chestLeft - topFlareX - strokeW, openLidTop - lidH * 0.20f),
+                size = Size(chestW + topFlareX * 2f + strokeW * 2f, openLidBottom - openLidTop + lidH * 0.22f),
+                alpha = contentAlpha
             )
+
+            // 2) Recessed dark interior underside of the swung-back lid bathed in warm treasure reflection
+            if (backT > 0.06f) {
+                val frameSide = bandW * 0.78f
+                val frameTop = (u * 0.036f * backT).coerceAtLeast(strokeW * 1.1f)
+                val innerCavity = scratch.secondaryPath.apply {
+                    rewind()
+                    moveTo(chestLeft + frameSide, openLidBottom)
+                    lineTo(chestLeft + frameSide - topFlareX * 0.5f, archShoulderY + frameTop)
+                    quadraticTo(
+                        cx,
+                        archCtrlY + frameTop * 1.45f,
+                        chestLeft + chestW - frameSide + topFlareX * 0.5f,
+                        archShoulderY + frameTop
+                    )
+                    lineTo(chestLeft + chestW - frameSide, openLidBottom)
+                    close()
+                }
+                drawPath(
+                    path = innerCavity,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF28160E).copy(alpha = 0.94f * contentAlpha),
+                            Color(0xFF3E2213).copy(alpha = 0.90f * contentAlpha),
+                            lightSpec.midColor.copy(alpha = 0.36f * backT * contentAlpha)
+                        ),
+                        startY = openLidTop + frameTop,
+                        endY = openLidBottom
+                    )
+                )
+                drawPath(
+                    path = innerCavity,
+                    color = ChestInkOutline.copy(alpha = 0.85f * contentAlpha),
+                    style = Stroke(width = strokeW * 0.84f, join = StrokeJoin.Round)
+                )
+            }
         }
 
-        // Metallic lid rim band + crisp outline
-        drawPath(
-            path = openLidPath,
-            color = palette.trimMid.copy(alpha = contentAlpha),
-            style = Stroke(width = strokeW * 1.85f, join = StrokeJoin.Round)
-        )
+        // Single crisp ink outline around the opened lid (exact alignment with base box!)
         drawPath(
             path = openLidPath,
             color = ChestInkOutline.copy(alpha = contentAlpha),
-            style = Stroke(width = strokeW, join = StrokeJoin.Round)
+            style = Stroke(width = outerStrokeW, join = StrokeJoin.Round)
         )
 
-        // Gold chest crown riding smoothly atop the swung-back lid crest
+        // Exact apex Y of quadratic Bezier at t=0.5: 0.5 * shoulderY + 0.5 * ctrlY
+        val openApexY = 0.5f * archShoulderY + 0.5f * archCtrlY
         if (tier == MonthlyChestTier.GOLD) {
             drawMiniCrown(
-                center = Offset(cx, openLidTop + lidH * 0.02f * backT),
-                crownW = chestW * 0.29f,
-                crownH = u * 0.13f * (0.42f + 0.58f * backT),
+                center = Offset(cx, openApexY - u * 0.015f * backT),
+                crownW = chestW * 0.34f,
+                crownH = u * 0.145f * (0.45f + 0.55f * backT),
                 strokeW = strokeW * 0.85f,
+                alpha = contentAlpha
+            )
+        } else if (tier == MonthlyChestTier.SILVER) {
+            drawFacetedGem(
+                center = Offset(cx, openApexY + u * 0.022f * backT),
+                radius = u * 0.032f * (0.5f + 0.5f * backT),
+                color = palette.gemColor,
+                highlight = palette.gemHighlight,
+                strokeW = strokeW * 0.65f,
                 alpha = contentAlpha
             )
         }
     }
 
     // =========================================================================
-    // LAYER 3 (INSIDE CHEST CAVITY): Dark hollow interior + clipped light pillar + rising silhouette
-    // Clipped strictly above the front rim (`baseTop + 0.022*u`) so the mystery object physically
-    // rises FROM INSIDE the chest behind the front wooden/metallic wall!
+    // LAYER 3 (INSIDE CHEST CAVITY): Dark hollow interior + Piled Tier Treasure Hoard!
+    // Wood (소박하게) < Silver (수북하게) < Gold/Brass (넘칠 듯 산처럼 가득!)
     // =========================================================================
     if (clampedOpen > 0.02f) {
         val mouthOpenFactor = (clampedOpen / 0.35f).coerceIn(0f, 1f)
-        // Dark hollow cavity rim
         drawRoundRect(
             color = Color(0xFF1F120C).copy(alpha = 0.94f * mouthOpenFactor * contentAlpha),
             topLeft = Offset(chestLeft + chestW * 0.045f, baseTop - u * 0.028f * mouthOpenFactor),
@@ -629,40 +676,43 @@ internal fun DrawScope.drawMonthlyRewardChest(
             left = 0f,
             top = 0f,
             right = size.width,
-            bottom = baseTop + u * 0.020f
+            bottom = baseTop + u * 0.022f
         ) {
-            // Upward volumetric light pillar pouring straight out of the open chest mouth
-            val pillarTopY = silhouetteCenter.y - u * lightSpec.rayLengthFactor * 0.68f
-            val pillarSpreadTop = chestW * (0.70f + lightSpec.haloRadiusFactor * 1.15f)
-            val pillarPath = scratch.rayPath.apply {
-                rewind()
-                moveTo(chestLeft + chestW * 0.08f, baseTop + u * 0.022f)
-                lineTo(cx - pillarSpreadTop * 0.5f, pillarTopY)
-                lineTo(cx + pillarSpreadTop * 0.5f, pillarTopY)
-                lineTo(chestLeft + chestW * 0.92f, baseTop + u * 0.022f)
-                close()
+            // Soft warm interior glow rising gently behind the piled treasure inside the chest
+            val innerGlowR = chestW * when (tier) {
+                MonthlyChestTier.BRONZE -> 0.42f
+                MonthlyChestTier.SILVER -> 0.56f
+                MonthlyChestTier.GOLD -> 0.72f
             }
-            drawPath(
-                path = pillarPath,
-                brush = Brush.verticalGradient(
+            val innerGlowA = when (tier) {
+                MonthlyChestTier.BRONZE -> 0.36f
+                MonthlyChestTier.SILVER -> 0.52f
+                MonthlyChestTier.GOLD -> 0.68f
+            } * clampedOpen * contentAlpha
+            drawCircle(
+                brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.Transparent,
-                        lightSpec.midColor.copy(alpha = (0.36f * clampedOpen * contentAlpha).coerceIn(0f, 1f)),
-                        lightSpec.coreColor.copy(alpha = (0.80f * clampedOpen * contentAlpha).coerceIn(0f, 1f))
+                        lightSpec.coreColor.copy(alpha = innerGlowA.coerceIn(0f, 0.85f)),
+                        lightSpec.midColor.copy(alpha = (innerGlowA * 0.48f).coerceIn(0f, 0.60f)),
+                        Color.Transparent
                     ),
-                    startY = pillarTopY,
-                    endY = baseTop + u * 0.022f
-                )
+                    center = Offset(cx, baseTop - treasurePeakH * 0.32f),
+                    radius = innerGlowR.coerceAtLeast(1f)
+                ),
+                radius = innerGlowR,
+                center = Offset(cx, baseTop - treasurePeakH * 0.32f)
             )
 
-            // Enigmatic Black Silhouette Object + Tight Blazing Backlit Corona rising out of the interior!
-            if (clampedRise > 0.01f) {
-                drawMysterySilhouetteObject(
-                    spec = lightSpec,
-                    center = silhouetteCenter,
+            // Piled treasure mound nestled INSIDE the open chest (grows smoothly in-place!)
+            if (treasureReveal > 0.02f) {
+                drawPiledTreasureInsideChest(
+                    tier = tier,
+                    cx = cx,
+                    chestW = chestW,
+                    baseTop = baseTop,
                     u = u,
-                    riseProgress = clampedRise,
-                    pulse = pulse,
+                    revealProgress = treasureReveal,
+                    strokeW = strokeW,
                     contentAlpha = contentAlpha,
                     scratch = scratch
                 )
@@ -671,10 +721,65 @@ internal fun DrawScope.drawMonthlyRewardChest(
     }
 
     // =========================================================================
-    // LAYER 4 (CHEST FRONT BOX): Solid front wall enclosing the chest interior & silhouette base
+    // LAYER 3.5 (SILHOUETTE EXTENSIONS): Tier-distinct side rings & flared brass feet!
+    // - BRONZE (나무 상자): 없음 (소박한 원목 상자 실루엣)
+    // - SILVER (은 상자): 좌우 강철/은 손잡이 링
+    // - GOLD (황동 상자): 좌우 황동 장미 손잡이 링 + 하단 양옆 황동 사자발(플레어 받침)
+    // =========================================================================
+    if (tier == MonthlyChestTier.SILVER || tier == MonthlyChestTier.GOLD) {
+        val handleY = baseTop + baseH * 0.50f
+        val ringR = u * (if (tier == MonthlyChestTier.GOLD) 0.044f else 0.036f)
+        val leftRingCenter = Offset(chestLeft - ringR * 0.35f, handleY)
+        val rightRingCenter = Offset(chestLeft + chestW + ringR * 0.35f, handleY)
+        val ringOuterW = minOf(strokeW * 1.38f, ringR * 0.78f)
+        val ringInnerW = (ringOuterW - strokeW * 0.72f).coerceAtLeast(ringOuterW * 0.36f)
+        val ringStroke = Stroke(width = ringOuterW)
+        val ringInnerStroke = Stroke(width = ringInnerW)
+        listOf(leftRingCenter, rightRingCenter).forEach { rc ->
+            drawCircle(color = ChestInkOutline.copy(alpha = contentAlpha), radius = ringR, center = rc, style = ringStroke)
+            drawCircle(color = palette.trimLight.copy(alpha = contentAlpha), radius = ringR, center = rc, style = ringInnerStroke)
+        }
+    }
+    if (tier == MonthlyChestTier.GOLD) {
+        // Flared ornate antique-brass claw feet extending cleanly below the base corners!
+        val footW = chestW * 0.16f
+        val footH = u * 0.056f
+        val footY = baseBottom - footH * 0.42f
+        val leftFoot = scratch.primaryPath.apply {
+            rewind()
+            moveTo(chestLeft + chestW * 0.03f, footY)
+            lineTo(chestLeft - chestW * 0.045f, footY + footH)
+            lineTo(chestLeft + footW, footY + footH)
+            lineTo(chestLeft + footW * 1.05f, footY)
+            close()
+        }
+        val rightFoot = scratch.secondaryPath.apply {
+            rewind()
+            moveTo(chestLeft + chestW - chestW * 0.03f, footY)
+            lineTo(chestLeft + chestW + chestW * 0.045f, footY + footH)
+            lineTo(chestLeft + chestW - footW, footY + footH)
+            lineTo(chestLeft + chestW - footW * 1.05f, footY)
+            close()
+        }
+        val footBrush = Brush.verticalGradient(
+            colors = listOf(palette.trimLight, palette.trimMid, palette.trimDark),
+            startY = footY,
+            endY = footY + footH
+        )
+        drawPath(leftFoot, brush = footBrush, alpha = contentAlpha)
+        drawPath(leftFoot, color = ChestInkOutline.copy(alpha = contentAlpha), style = Stroke(strokeW * 0.92f, join = StrokeJoin.Round))
+        drawPath(rightFoot, brush = footBrush, alpha = contentAlpha)
+        drawPath(rightFoot, color = ChestInkOutline.copy(alpha = contentAlpha), style = Stroke(strokeW * 0.92f, join = StrokeJoin.Round))
+    }
+
+    // =========================================================================
+    // LAYER 4 (CHEST FRONT BOX): Rich material wall + tier-distinct hardware & trim
     // =========================================================================
     val baseRect = Rect(chestLeft, baseTop, chestLeft + chestW, baseBottom)
-    val baseCorner = CornerRadius(u * 0.055f, u * 0.055f)
+    val baseCorner = CornerRadius(
+        u * (if (tier == MonthlyChestTier.BRONZE) 0.040f else 0.055f),
+        u * (if (tier == MonthlyChestTier.BRONZE) 0.040f else 0.055f)
+    )
     drawRoundRect(
         brush = Brush.verticalGradient(
             colors = listOf(palette.bodyTop, palette.bodyBottom),
@@ -687,49 +792,132 @@ internal fun DrawScope.drawMonthlyRewardChest(
         alpha = contentAlpha
     )
 
-    // Material texture details on base
+    // Deep ambient occlusion strip right beneath the front lip for crisp 3D depth
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                Color.Black.copy(alpha = 0.28f * contentAlpha),
+                Color.Transparent
+            ),
+            startY = baseTop + rimH,
+            endY = baseTop + rimH + baseH * 0.24f
+        ),
+        topLeft = Offset(chestLeft + chestW * 0.06f, baseTop + rimH),
+        size = Size(chestW * 0.88f, baseH * 0.24f)
+    )
+
+    // Tier-specific front panel craftsmanship!
     when (tier) {
         MonthlyChestTier.BRONZE -> {
+            // 나무 상자: 3단 원목 판자 틈 + 판자 위쪽 따뜻한 빛 베벨 + 나뭇결 곡선 & 옹이
             for (i in 1..2) {
-                val py = baseTop + baseH * (i / 3f)
+                val py = baseTop + rimH + (baseH - rimH) * (i / 3f)
                 drawLine(
-                    color = ChestInkOutline.copy(alpha = 0.28f * contentAlpha),
-                    start = Offset(chestLeft + chestW * 0.06f, py),
-                    end = Offset(chestLeft + chestW * 0.94f, py),
-                    strokeWidth = strokeW * 0.7f
+                    color = Color(0xFF47250E).copy(alpha = 0.62f * contentAlpha),
+                    start = Offset(chestLeft + chestW * 0.05f, py),
+                    end = Offset(chestLeft + chestW * 0.95f, py),
+                    strokeWidth = strokeW * 0.78f
+                )
+                drawLine(
+                    color = Color(0xFFE9B67C).copy(alpha = 0.36f * contentAlpha),
+                    start = Offset(chestLeft + chestW * 0.07f, py + strokeW * 0.75f),
+                    end = Offset(chestLeft + chestW * 0.93f, py + strokeW * 0.75f),
+                    strokeWidth = strokeW * 0.45f
                 )
             }
+            // Organic wood grain lines on front oak planks
+            val grainColor = Color(0xFF5A3114).copy(alpha = 0.26f * contentAlpha)
+            val grain1 = scratch.primaryPath.apply {
+                rewind()
+                moveTo(chestLeft + chestW * 0.16f, baseTop + baseH * 0.44f)
+                quadraticTo(chestLeft + chestW * 0.26f, baseTop + baseH * 0.40f, chestLeft + chestW * 0.36f, baseTop + baseH * 0.45f)
+            }
+            val grain2 = scratch.secondaryPath.apply {
+                rewind()
+                moveTo(chestLeft + chestW * 0.64f, baseTop + baseH * 0.74f)
+                quadraticTo(chestLeft + chestW * 0.75f, baseTop + baseH * 0.70f, chestLeft + chestW * 0.84f, baseTop + baseH * 0.75f)
+            }
+            drawPath(grain1, color = grainColor, style = Stroke(strokeW * 0.48f, cap = StrokeCap.Round))
+            drawPath(grain2, color = grainColor, style = Stroke(strokeW * 0.48f, cap = StrokeCap.Round))
+            // Tiny rustic wood knot
+            drawOval(
+                color = grainColor,
+                topLeft = Offset(chestLeft + chestW * 0.22f, baseTop + baseH * 0.69f),
+                size = Size(chestW * 0.065f, baseH * 0.085f),
+                style = Stroke(strokeW * 0.45f)
+            )
         }
         MonthlyChestTier.SILVER -> {
+            // 은 상자: 정밀 베벨 철판 패널 + 사선 메탈릭 광택 + 양옆 은빛 문양
+            val panelInsetX = chestW * 0.15f
+            val panelTop = baseTop + rimH + baseH * 0.08f
+            val panelH = baseH * 0.62f
+            drawRoundRect(
+                color = Color(0xFF7CA4C2).copy(alpha = 0.25f * contentAlpha),
+                topLeft = Offset(chestLeft + panelInsetX, panelTop),
+                size = Size(chestW - panelInsetX * 2f, panelH),
+                cornerRadius = CornerRadius(u * 0.02f, u * 0.02f),
+                style = Stroke(width = strokeW * 0.60f)
+            )
+            // Brushed diagonal silver metallic reflection streak across the steel panel
+            val sheenPath = scratch.primaryPath.apply {
+                rewind()
+                moveTo(chestLeft + chestW * 0.24f, baseBottom - baseH * 0.14f)
+                lineTo(chestLeft + chestW * 0.38f, baseTop + rimH)
+                lineTo(chestLeft + chestW * 0.46f, baseTop + rimH)
+                lineTo(chestLeft + chestW * 0.32f, baseBottom - baseH * 0.14f)
+                close()
+            }
+            drawPath(sheenPath, color = Color.White.copy(alpha = 0.13f * contentAlpha))
             drawTinyPawPrint(
-                center = Offset(chestLeft + chestW * 0.21f, baseTop + baseH * 0.62f),
-                radius = u * 0.036f,
-                color = Color(0xFF1F424D).copy(alpha = 0.36f * contentAlpha)
+                center = Offset(chestLeft + chestW * 0.24f, baseTop + baseH * 0.62f),
+                radius = u * 0.032f,
+                color = Color(0xFFA8C6DC).copy(alpha = 0.34f * contentAlpha)
             )
             drawTinyPawPrint(
-                center = Offset(chestLeft + chestW * 0.79f, baseTop + baseH * 0.62f),
-                radius = u * 0.036f,
-                color = Color(0xFF1F424D).copy(alpha = 0.36f * contentAlpha)
+                center = Offset(chestLeft + chestW * 0.76f, baseTop + baseH * 0.62f),
+                radius = u * 0.032f,
+                color = Color(0xFFA8C6DC).copy(alpha = 0.34f * contentAlpha)
             )
         }
         MonthlyChestTier.GOLD -> {
+            // 황동 상자: 왕실 버건디 패널 위 화려한 양각 황동 필리그리(덩굴 문양) + 사선 황금 광택
+            val sheenPath = scratch.rayPath.apply {
+                rewind()
+                moveTo(chestLeft + chestW * 0.20f, baseBottom - baseH * 0.14f)
+                lineTo(chestLeft + chestW * 0.35f, baseTop + rimH)
+                lineTo(chestLeft + chestW * 0.44f, baseTop + rimH)
+                lineTo(chestLeft + chestW * 0.29f, baseBottom - baseH * 0.14f)
+                close()
+            }
+            drawPath(sheenPath, color = Color(0xFFFFF3B0).copy(alpha = 0.14f * contentAlpha))
+
             val leftFiligree = scratch.primaryPath.apply {
                 rewind()
-                moveTo(chestLeft + chestW * 0.14f, baseBottom - baseH * 0.24f)
-                quadraticTo(chestLeft + chestW * 0.28f, baseTop + baseH * 0.34f, cx - chestW * 0.12f, baseTop + baseH * 0.64f)
+                moveTo(chestLeft + chestW * 0.17f, baseBottom - baseH * 0.24f)
+                cubicTo(
+                    chestLeft + chestW * 0.22f, baseTop + baseH * 0.32f,
+                    chestLeft + chestW * 0.34f, baseTop + baseH * 0.44f,
+                    cx - chestW * 0.13f, baseTop + baseH * 0.66f
+                )
             }
             val rightFiligree = scratch.secondaryPath.apply {
                 rewind()
-                moveTo(chestLeft + chestW * 0.86f, baseBottom - baseH * 0.24f)
-                quadraticTo(chestLeft + chestW * 0.72f, baseTop + baseH * 0.34f, cx + chestW * 0.12f, baseTop + baseH * 0.64f)
+                moveTo(chestLeft + chestW * 0.83f, baseBottom - baseH * 0.24f)
+                cubicTo(
+                    chestLeft + chestW * 0.78f, baseTop + baseH * 0.32f,
+                    chestLeft + chestW * 0.66f, baseTop + baseH * 0.44f,
+                    cx + chestW * 0.13f, baseTop + baseH * 0.66f
+                )
             }
-            drawPath(leftFiligree, color = palette.trimLight.copy(alpha = 0.85f * contentAlpha), style = Stroke(width = strokeW * 1.1f, cap = StrokeCap.Round))
-            drawPath(rightFiligree, color = palette.trimLight.copy(alpha = 0.85f * contentAlpha), style = Stroke(width = strokeW * 1.1f, cap = StrokeCap.Round))
+            drawPath(leftFiligree, color = palette.trimDark.copy(alpha = 0.75f * contentAlpha), style = Stroke(width = strokeW * 1.65f, cap = StrokeCap.Round))
+            drawPath(rightFiligree, color = palette.trimDark.copy(alpha = 0.75f * contentAlpha), style = Stroke(width = strokeW * 1.65f, cap = StrokeCap.Round))
+            drawPath(leftFiligree, color = palette.trimLight.copy(alpha = 0.94f * contentAlpha), style = Stroke(width = strokeW * 0.92f, cap = StrokeCap.Round))
+            drawPath(rightFiligree, color = palette.trimLight.copy(alpha = 0.94f * contentAlpha), style = Stroke(width = strokeW * 0.92f, cap = StrokeCap.Round))
         }
     }
 
-    // Metallic rim & vertical corner bands on lower box
-    val bandW = chestW * 0.11f
+    // Metallic rim & vertical corner bands (using shared bandW defined above)
     drawRoundRect(
         brush = Brush.verticalGradient(
             colors = listOf(palette.trimLight, palette.trimMid, palette.trimDark),
@@ -741,6 +929,7 @@ internal fun DrawScope.drawMonthlyRewardChest(
         cornerRadius = CornerRadius(u * 0.02f, u * 0.02f),
         alpha = contentAlpha
     )
+    // Left vertical metal band
     drawRoundRect(
         brush = Brush.horizontalGradient(
             colors = listOf(palette.trimLight, palette.trimMid, palette.trimDark),
@@ -752,6 +941,7 @@ internal fun DrawScope.drawMonthlyRewardChest(
         cornerRadius = CornerRadius(u * 0.03f, u * 0.03f),
         alpha = contentAlpha
     )
+    // Right vertical metal band
     drawRoundRect(
         brush = Brush.horizontalGradient(
             colors = listOf(palette.trimDark, palette.trimMid, palette.trimLight),
@@ -763,10 +953,24 @@ internal fun DrawScope.drawMonthlyRewardChest(
         cornerRadius = CornerRadius(u * 0.03f, u * 0.03f),
         alpha = contentAlpha
     )
-    val bottomTrimH = baseH * 0.16f
+    // Inner metallic crease outlines separating bands from panels
+    drawLine(
+        color = ChestInkOutline.copy(alpha = 0.82f * contentAlpha),
+        start = Offset(chestLeft + bandW, baseTop + rimH),
+        end = Offset(chestLeft + bandW, baseBottom),
+        strokeWidth = strokeW * 0.78f
+    )
+    drawLine(
+        color = ChestInkOutline.copy(alpha = 0.82f * contentAlpha),
+        start = Offset(chestLeft + chestW - bandW, baseTop + rimH),
+        end = Offset(chestLeft + chestW - bandW, baseBottom),
+        strokeWidth = strokeW * 0.78f
+    )
+
+    val bottomTrimH = baseH * (if (tier == MonthlyChestTier.BRONZE) 0.14f else 0.18f)
     drawRoundRect(
         brush = Brush.verticalGradient(
-            colors = listOf(palette.trimMid, palette.trimDark),
+            colors = listOf(palette.trimLight.copy(alpha = 0.85f), palette.trimMid, palette.trimDark),
             startY = baseBottom - bottomTrimH,
             endY = baseBottom
         ),
@@ -776,17 +980,49 @@ internal fun DrawScope.drawMonthlyRewardChest(
         alpha = contentAlpha
     )
 
-    // Corner rivets or gems
-    val leftCornerPos = Offset(chestLeft + bandW * 0.52f, baseBottom - bottomTrimH * 0.58f)
-    val rightCornerPos = Offset(chestLeft + chestW - bandW * 0.52f, baseBottom - bottomTrimH * 0.58f)
-    if (tier == MonthlyChestTier.BRONZE) {
-        drawCircle(color = palette.trimLight.copy(alpha = contentAlpha), radius = u * 0.017f, center = leftCornerPos)
-        drawCircle(color = ChestInkOutline.copy(alpha = contentAlpha), radius = u * 0.017f, center = leftCornerPos, style = Stroke(strokeW * 0.65f))
-        drawCircle(color = palette.trimLight.copy(alpha = contentAlpha), radius = u * 0.017f, center = rightCornerPos)
-        drawCircle(color = ChestInkOutline.copy(alpha = contentAlpha), radius = u * 0.017f, center = rightCornerPos, style = Stroke(strokeW * 0.65f))
-    } else {
-        drawFacetedGem(leftCornerPos, u * 0.025f, palette.gemColor, palette.gemHighlight, strokeW * 0.65f, contentAlpha)
-        drawFacetedGem(rightCornerPos, u * 0.025f, palette.gemColor, palette.gemHighlight, strokeW * 0.65f, contentAlpha)
+    // Specular edge gleam on Silver & Brass rims!
+    if (tier != MonthlyChestTier.BRONZE) {
+        drawLine(
+            color = Color.White.copy(alpha = (if (tier == MonthlyChestTier.GOLD) 0.72f else 0.82f) * contentAlpha),
+            start = Offset(chestLeft + u * 0.025f, baseTop + strokeW * 0.65f),
+            end = Offset(chestLeft + chestW - u * 0.025f, baseTop + strokeW * 0.65f),
+            strokeWidth = strokeW * 0.55f,
+            cap = StrokeCap.Round
+        )
+    }
+
+    // Tier-distinct corner hardware: iron nails (Wood) vs riveted steel gussets + sapphires (Silver) vs brass medallions + rubies (Brass)
+    val leftCornerPos = Offset(chestLeft + bandW * 0.50f, baseBottom - bottomTrimH * 0.54f)
+    val rightCornerPos = Offset(chestLeft + chestW - bandW * 0.50f, baseBottom - bottomTrimH * 0.54f)
+    val leftMidRivet = Offset(chestLeft + bandW * 0.50f, baseTop + rimH + (baseH - rimH - bottomTrimH) * 0.45f)
+    val rightMidRivet = Offset(chestLeft + chestW - bandW * 0.50f, baseTop + rimH + (baseH - rimH - bottomTrimH) * 0.45f)
+
+    when (tier) {
+        MonthlyChestTier.BRONZE -> {
+            // Simple matte hammered iron nail rivets
+            listOf(leftCornerPos, rightCornerPos, leftMidRivet, rightMidRivet).forEach { pos ->
+                drawCircle(color = palette.trimLight.copy(alpha = contentAlpha), radius = u * 0.015f, center = pos)
+                drawCircle(color = ChestInkOutline.copy(alpha = contentAlpha), radius = u * 0.015f, center = pos, style = Stroke(strokeW * 0.55f))
+            }
+        }
+        MonthlyChestTier.SILVER -> {
+            // Polished steel rivets + faceted icy sapphire corner gems
+            listOf(leftMidRivet, rightMidRivet).forEach { pos ->
+                drawCircle(color = Color.White.copy(alpha = contentAlpha), radius = u * 0.016f, center = pos)
+                drawCircle(color = ChestInkOutline.copy(alpha = contentAlpha), radius = u * 0.016f, center = pos, style = Stroke(strokeW * 0.55f))
+            }
+            drawFacetedGem(leftCornerPos, u * 0.028f, palette.gemColor, palette.gemHighlight, strokeW * 0.65f, contentAlpha)
+            drawFacetedGem(rightCornerPos, u * 0.028f, palette.gemColor, palette.gemHighlight, strokeW * 0.65f, contentAlpha)
+        }
+        MonthlyChestTier.GOLD -> {
+            // Ornate beaded brass studs + glowing ruby corner medallions
+            listOf(leftMidRivet, rightMidRivet).forEach { pos ->
+                drawCircle(color = palette.trimLight.copy(alpha = contentAlpha), radius = u * 0.019f, center = pos)
+                drawCircle(color = ChestInkOutline.copy(alpha = contentAlpha), radius = u * 0.019f, center = pos, style = Stroke(strokeW * 0.60f))
+            }
+            drawFacetedGem(leftCornerPos, u * 0.031f, palette.gemColor, palette.gemHighlight, strokeW * 0.68f, contentAlpha)
+            drawFacetedGem(rightCornerPos, u * 0.031f, palette.gemColor, palette.gemHighlight, strokeW * 0.68f, contentAlpha)
+        }
     }
 
     // Crisp outline around base box
@@ -795,111 +1031,326 @@ internal fun DrawScope.drawMonthlyRewardChest(
         topLeft = baseRect.topLeft,
         size = baseRect.size,
         cornerRadius = baseCorner,
-        style = Stroke(width = strokeW)
+        style = Stroke(width = outerStrokeW)
     )
     drawLine(
         color = ChestInkOutline.copy(alpha = contentAlpha),
         start = Offset(chestLeft, baseTop + rimH),
         end = Offset(chestLeft + chestW, baseTop + rimH),
-        strokeWidth = strokeW * 0.78f
+        strokeWidth = strokeW * 0.86f
     )
 
     // Center metallic latch staple mounted directly on the front rim (physically holds the padlock!)
-    val stapleW = chestW * 0.13f
-    val stapleH = rimH * 1.18f
+    val stapleW = chestW * (if (tier == MonthlyChestTier.GOLD) 0.16f else 0.135f)
+    val stapleH = rimH * 1.22f
     val stapleLeft = cx - stapleW * 0.5f
     val stapleTop = baseTop - rimH * 0.14f
     drawRoundRect(
         brush = Brush.verticalGradient(
-            colors = listOf(palette.trimLight, palette.trimDark),
+            colors = listOf(palette.trimLight, palette.trimMid, palette.trimDark),
             startY = stapleTop,
             endY = stapleTop + stapleH
         ),
         topLeft = Offset(stapleLeft, stapleTop),
         size = Size(stapleW, stapleH),
-        cornerRadius = CornerRadius(u * 0.016f, u * 0.016f),
+        cornerRadius = CornerRadius(u * 0.018f, u * 0.018f),
         alpha = contentAlpha
     )
     drawRoundRect(
         color = ChestInkOutline.copy(alpha = contentAlpha),
         topLeft = Offset(stapleLeft, stapleTop),
         size = Size(stapleW, stapleH),
-        cornerRadius = CornerRadius(u * 0.016f, u * 0.016f),
-        style = Stroke(width = strokeW * 0.78f)
+        cornerRadius = CornerRadius(u * 0.018f, u * 0.018f),
+        style = Stroke(width = strokeW * 0.86f)
     )
+
+    // For GOLD (황동 상자) when open: a couple of gleaming coins & a ruby brimming right over the front rim!
+    if (tier == MonthlyChestTier.GOLD && clampedOpen >= lidPivotSplit && treasureReveal > 0.25f) {
+        val spillAlpha = (((treasureReveal - 0.25f) / 0.75f).coerceIn(0f, 1f)) * contentAlpha
+        val spillCoinStroke = (strokeW * 0.48f).coerceIn(1.0.dp.toPx(), 2.2.dp.toPx())
+        drawTreasureCoin(
+            center = Offset(chestLeft + chestW * 0.22f, baseTop + rimH * 0.12f),
+            rx = u * 0.036f,
+            ry = u * 0.023f,
+            isSilver = false,
+            strokeW = spillCoinStroke,
+            alpha = spillAlpha
+        )
+        drawTreasureCoin(
+            center = Offset(chestLeft + chestW * 0.78f, baseTop + rimH * 0.10f),
+            rx = u * 0.036f,
+            ry = u * 0.023f,
+            isSilver = false,
+            strokeW = spillCoinStroke,
+            alpha = spillAlpha
+        )
+        drawFacetedGem(
+            center = Offset(chestLeft + chestW * 0.70f, baseTop + rimH * 0.16f),
+            radius = u * 0.026f,
+            color = Color(0xFFF03C72),
+            highlight = Color(0xFFFFD0DF),
+            strokeW = spillCoinStroke,
+            alpha = spillAlpha
+        )
+    }
 
     // =========================================================================
     // LAYER 5 (SINGLE HINGED LID — FRONT LIFT PHASE): openProgress < 0.28
-    // Smoothly foreshortens & lifts off the rim before seamlessly handing off to Layer 2!
+    // All metal straps, slats, and rim bands are strictly clipped inside lidPath so
+    // curved dome edges & vertical bands align 0.0px flush with the base box!
     // =========================================================================
     if (clampedOpen < lidPivotSplit) {
         val liftT = (clampedOpen / lidPivotSplit).coerceIn(0f, 1f)
-        val frontLipY = baseTop + u * 0.012f - liftT * u * 0.055f
-        val effectiveLidH = lidH * (1f - liftT * 0.80f)
+        val frontLipY = baseTop + u * 0.010f - liftT * u * 0.055f
+        val tierDomeScale = when (tier) {
+            MonthlyChestTier.BRONZE -> 0.93f
+            MonthlyChestTier.SILVER -> 1.02f
+            MonthlyChestTier.GOLD -> 1.12f
+        }
+        val effectiveLidH = lidH * tierDomeScale * (1f - liftT * 0.80f)
         val lidTop = frontLipY - effectiveLidH
+        val lidOverhang = chestW * 0.012f
+        val lidLeft = chestLeft - lidOverhang
+        val lidRight = chestLeft + chestW + lidOverhang
+        val shoulderY = lidTop + effectiveLidH * 0.44f
+        val archCtrlY = lidTop - effectiveLidH * 0.24f
+        val lidApexY = 0.5f * shoulderY + 0.5f * archCtrlY // exact quadratic Bezier apex at t = 0.5
+
         val lidPath = scratch.primaryPath.apply {
             rewind()
-            moveTo(chestLeft - chestW * 0.02f, frontLipY)
-            lineTo(chestLeft - chestW * 0.02f, lidTop + effectiveLidH * 0.45f)
-            quadraticTo(cx, lidTop - effectiveLidH * 0.26f, chestLeft + chestW + chestW * 0.02f, lidTop + effectiveLidH * 0.45f)
-            lineTo(chestLeft + chestW + chestW * 0.02f, frontLipY)
+            moveTo(lidLeft, frontLipY)
+            lineTo(lidLeft, shoulderY)
+            quadraticTo(cx, archCtrlY, lidRight, shoulderY)
+            lineTo(lidRight, frontLipY)
             close()
         }
-        drawPath(
-            path = lidPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(palette.lidTop, palette.lidBottom),
-                startY = lidTop,
-                endY = frontLipY
-            ),
-            alpha = contentAlpha
-        )
-        val glossPath = scratch.secondaryPath.apply {
-            rewind()
-            moveTo(chestLeft + chestW * 0.14f, lidTop + effectiveLidH * 0.34f)
-            quadraticTo(cx, lidTop + effectiveLidH * 0.06f, chestLeft + chestW * 0.86f, lidTop + effectiveLidH * 0.34f)
-        }
-        drawPath(
-            path = glossPath,
-            color = Color.White.copy(alpha = 0.24f * contentAlpha),
-            style = Stroke(width = strokeW * 1.4f, cap = StrokeCap.Round)
-        )
-        val leftStrap = scratch.rayPath.apply {
-            rewind()
-            moveTo(chestLeft + bandW * 0.15f, frontLipY)
-            lineTo(chestLeft + bandW * 0.15f, lidTop + effectiveLidH * 0.38f)
-            quadraticTo(chestLeft + bandW * 0.65f, lidTop + effectiveLidH * 0.14f, chestLeft + bandW * 1.15f, lidTop + effectiveLidH * 0.16f)
-            lineTo(chestLeft + bandW * 1.15f, frontLipY)
-            close()
-        }
-        drawPath(leftStrap, color = palette.trimMid.copy(alpha = contentAlpha))
-        drawPath(leftStrap, color = ChestInkOutline.copy(alpha = contentAlpha), style = Stroke(strokeW * 0.72f))
 
-        val rightStrap = scratch.rayPath.apply {
-            rewind()
-            moveTo(chestLeft + chestW - bandW * 0.15f, frontLipY)
-            lineTo(chestLeft + chestW - bandW * 0.15f, lidTop + effectiveLidH * 0.38f)
-            quadraticTo(chestLeft + chestW - bandW * 0.65f, lidTop + effectiveLidH * 0.14f, chestLeft + chestW - bandW * 1.15f, lidTop + effectiveLidH * 0.16f)
-            lineTo(chestLeft + chestW - bandW * 1.15f, frontLipY)
-            close()
-        }
-        drawPath(rightStrap, color = palette.trimMid.copy(alpha = contentAlpha))
-        drawPath(rightStrap, color = ChestInkOutline.copy(alpha = contentAlpha), style = Stroke(strokeW * 0.72f))
+        clipPath(lidPath) {
+            // 1) Lid panel fill
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(palette.lidTop, palette.lidBottom),
+                    startY = lidApexY,
+                    endY = frontLipY
+                ),
+                topLeft = Offset(lidLeft, lidApexY - strokeW),
+                size = Size(lidRight - lidLeft, frontLipY - lidApexY + strokeW * 2f),
+                alpha = contentAlpha
+            )
 
+            // 2) Tier-distinct lid surface details
+            when (tier) {
+                MonthlyChestTier.BRONZE -> {
+                    val slat1 = scratch.secondaryPath.apply {
+                        rewind()
+                        moveTo(lidLeft, frontLipY - effectiveLidH * 0.36f)
+                        quadraticTo(cx, frontLipY - effectiveLidH * 0.52f, lidRight, frontLipY - effectiveLidH * 0.36f)
+                    }
+                    drawPath(slat1, color = Color(0xFF47250E).copy(alpha = 0.52f * contentAlpha), style = Stroke(strokeW * 0.70f))
+                    val slat2 = scratch.secondaryPath.apply {
+                        rewind()
+                        moveTo(lidLeft, frontLipY - effectiveLidH * 0.68f)
+                        quadraticTo(cx, frontLipY - effectiveLidH * 0.84f, lidRight, frontLipY - effectiveLidH * 0.68f)
+                    }
+                    drawPath(slat2, color = Color(0xFF47250E).copy(alpha = 0.42f * contentAlpha), style = Stroke(strokeW * 0.62f))
+                }
+                MonthlyChestTier.SILVER -> {
+                    val glossPath = scratch.secondaryPath.apply {
+                        rewind()
+                        moveTo(chestLeft + chestW * 0.14f, lidApexY + effectiveLidH * 0.22f)
+                        quadraticTo(cx, lidApexY + effectiveLidH * 0.02f, chestLeft + chestW * 0.86f, lidApexY + effectiveLidH * 0.22f)
+                    }
+                    drawPath(glossPath, color = Color.White.copy(alpha = 0.44f * contentAlpha), style = Stroke(width = strokeW * 1.35f, cap = StrokeCap.Round))
+                    val centerStrapW = bandW * 0.86f
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(palette.trimDark, palette.trimLight, palette.trimMid, palette.trimDark),
+                            startX = cx - centerStrapW * 0.5f,
+                            endX = cx + centerStrapW * 0.5f
+                        ),
+                        topLeft = Offset(cx - centerStrapW * 0.5f, lidApexY - strokeW),
+                        size = Size(centerStrapW, frontLipY - lidApexY + strokeW * 2f),
+                        alpha = contentAlpha
+                    )
+                    drawLine(
+                        color = ChestInkOutline.copy(alpha = 0.82f * contentAlpha),
+                        start = Offset(cx - centerStrapW * 0.5f, lidApexY - strokeW),
+                        end = Offset(cx - centerStrapW * 0.5f, frontLipY),
+                        strokeWidth = strokeW * 0.76f
+                    )
+                    drawLine(
+                        color = ChestInkOutline.copy(alpha = 0.82f * contentAlpha),
+                        start = Offset(cx + centerStrapW * 0.5f, lidApexY - strokeW),
+                        end = Offset(cx + centerStrapW * 0.5f, frontLipY),
+                        strokeWidth = strokeW * 0.76f
+                    )
+                }
+                MonthlyChestTier.GOLD -> {
+                    val glossPath = scratch.secondaryPath.apply {
+                        rewind()
+                        moveTo(chestLeft + chestW * 0.12f, lidApexY + effectiveLidH * 0.22f)
+                        quadraticTo(cx, lidApexY + effectiveLidH * 0.02f, chestLeft + chestW * 0.88f, lidApexY + effectiveLidH * 0.22f)
+                    }
+                    drawPath(glossPath, color = Color(0xFFFFF7BF).copy(alpha = 0.52f * contentAlpha), style = Stroke(width = strokeW * 1.45f, cap = StrokeCap.Round))
+                    val centerStrapW = bandW * 1.00f
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(palette.trimDark, palette.trimLight, palette.trimMid, palette.trimDark),
+                            startX = cx - centerStrapW * 0.5f,
+                            endX = cx + centerStrapW * 0.5f
+                        ),
+                        topLeft = Offset(cx - centerStrapW * 0.5f, lidApexY - strokeW),
+                        size = Size(centerStrapW, frontLipY - lidApexY + strokeW * 2f),
+                        alpha = contentAlpha
+                    )
+                    drawLine(
+                        color = ChestInkOutline.copy(alpha = 0.82f * contentAlpha),
+                        start = Offset(cx - centerStrapW * 0.5f, lidApexY - strokeW),
+                        end = Offset(cx - centerStrapW * 0.5f, frontLipY),
+                        strokeWidth = strokeW * 0.78f
+                    )
+                    drawLine(
+                        color = ChestInkOutline.copy(alpha = 0.82f * contentAlpha),
+                        start = Offset(cx + centerStrapW * 0.5f, lidApexY - strokeW),
+                        end = Offset(cx + centerStrapW * 0.5f, frontLipY),
+                        strokeWidth = strokeW * 0.78f
+                    )
+                }
+            }
+
+            // 3) Lower metallic lip collar along frontLipY (fits 0.0px flush onto the base rim!)
+            val lidLipH = (rimH * 0.52f).coerceAtMost(effectiveLidH * 0.34f)
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(palette.trimLight, palette.trimMid, palette.trimDark),
+                    startY = frontLipY - lidLipH,
+                    endY = frontLipY
+                ),
+                topLeft = Offset(lidLeft, frontLipY - lidLipH),
+                size = Size(lidRight - lidLeft, lidLipH),
+                alpha = contentAlpha
+            )
+            drawLine(
+                color = ChestInkOutline.copy(alpha = 0.80f * contentAlpha),
+                start = Offset(lidLeft, frontLipY - lidLipH),
+                end = Offset(lidRight, frontLipY - lidLipH),
+                strokeWidth = strokeW * 0.76f
+            )
+
+            // 4) Left & Right vertical metal straps — 0.0px flush with base box's bandW and clipped to dome!
+            val leftBandRight = chestLeft + bandW
+            val rightBandLeft = chestLeft + chestW - bandW
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(palette.trimLight, palette.trimMid, palette.trimDark),
+                    startX = lidLeft,
+                    endX = leftBandRight
+                ),
+                topLeft = Offset(lidLeft, lidApexY - strokeW),
+                size = Size(leftBandRight - lidLeft, frontLipY - lidApexY + strokeW * 2f),
+                alpha = contentAlpha
+            )
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(palette.trimDark, palette.trimMid, palette.trimLight),
+                    startX = rightBandLeft,
+                    endX = lidRight
+                ),
+                topLeft = Offset(rightBandLeft, lidApexY - strokeW),
+                size = Size(lidRight - rightBandLeft, frontLipY - lidApexY + strokeW * 2f),
+                alpha = contentAlpha
+            )
+            // Crisp vertical inner seam lines matching base box's band edges exactly
+            drawLine(
+                color = ChestInkOutline.copy(alpha = 0.82f * contentAlpha),
+                start = Offset(leftBandRight, lidApexY - strokeW),
+                end = Offset(leftBandRight, frontLipY),
+                strokeWidth = strokeW * 0.78f
+            )
+            drawLine(
+                color = ChestInkOutline.copy(alpha = 0.82f * contentAlpha),
+                start = Offset(rightBandLeft, lidApexY - strokeW),
+                end = Offset(rightBandLeft, frontLipY),
+                strokeWidth = strokeW * 0.78f
+            )
+
+            // 5) Upper curved metallic rim highlight hugging the inner top arch of the lid!
+            val topArchTrim = scratch.rayPath.apply {
+                rewind()
+                moveTo(lidLeft, shoulderY)
+                quadraticTo(cx, archCtrlY, lidRight, shoulderY)
+            }
+            drawPath(
+                path = topArchTrim,
+                color = (if (tier == MonthlyChestTier.BRONZE) palette.trimMid else palette.trimLight).copy(alpha = 0.85f * contentAlpha),
+                style = Stroke(width = strokeW * (if (tier == MonthlyChestTier.BRONZE) 1.35f else 1.75f), cap = StrokeCap.Round)
+            )
+
+            // 6) Lid strap rivets aligned vertically with base box's rivets!
+            val lidRivetY = frontLipY - lidLipH - (frontLipY - lidLipH - shoulderY) * 0.42f
+            listOf(
+                Offset(chestLeft + bandW * 0.50f, lidRivetY),
+                Offset(chestLeft + chestW - bandW * 0.50f, lidRivetY)
+            ).forEach { rPos ->
+                drawCircle(
+                    color = (if (tier == MonthlyChestTier.SILVER) Color.White else palette.trimLight).copy(alpha = contentAlpha),
+                    radius = u * 0.014f,
+                    center = rPos
+                )
+                drawCircle(
+                    color = ChestInkOutline.copy(alpha = contentAlpha),
+                    radius = u * 0.014f,
+                    center = rPos,
+                    style = Stroke(strokeW * 0.55f)
+                )
+            }
+        }
+
+        // Bold crisp outer ink outline around the lid dome
         drawPath(
             path = lidPath,
             color = ChestInkOutline.copy(alpha = contentAlpha),
-            style = Stroke(width = strokeW, join = StrokeJoin.Round)
+            style = Stroke(width = outerStrokeW, join = StrokeJoin.Round)
         )
 
-        if (tier == MonthlyChestTier.GOLD) {
-            drawMiniCrown(
-                center = Offset(cx, lidTop + effectiveLidH * 0.01f),
-                crownW = chestW * 0.30f,
-                crownH = u * 0.135f * (1f - liftT * 0.58f),
-                strokeW = strokeW * 0.85f,
-                alpha = contentAlpha
-            )
+        // Tier-distinct lid top finial seated flush on the dome arch!
+        when (tier) {
+            MonthlyChestTier.BRONZE -> Unit // 소박한 민무늬 나무 뚜껑
+            MonthlyChestTier.SILVER -> {
+                drawFacetedGem(
+                    center = Offset(cx, lidApexY + effectiveLidH * 0.24f),
+                    radius = u * 0.036f * (1f - liftT * 0.45f),
+                    color = palette.gemColor,
+                    highlight = palette.gemHighlight,
+                    strokeW = strokeW * 0.65f,
+                    alpha = contentAlpha
+                )
+            }
+            MonthlyChestTier.GOLD -> {
+                drawMiniCrown(
+                    center = Offset(cx, lidApexY - effectiveLidH * 0.02f),
+                    crownW = chestW * 0.34f,
+                    crownH = u * 0.145f * (1f - liftT * 0.58f),
+                    strokeW = strokeW * 0.85f,
+                    alpha = contentAlpha
+                )
+                if (!dimmed && liftT < 0.15f) {
+                    drawFourPointSparkleFast(
+                        path = scratch.sparklePath,
+                        center = Offset(chestLeft + chestW * 0.14f, shoulderY - effectiveLidH * 0.08f),
+                        radius = u * 0.048f,
+                        color = Color(0xFFFFF8C8),
+                        alpha = 0.88f * contentAlpha
+                    )
+                    drawFourPointSparkleFast(
+                        path = scratch.sparklePath,
+                        center = Offset(chestLeft + chestW * 0.88f, baseTop + rimH * 0.4f),
+                        radius = u * 0.036f,
+                        color = Color(0xFFFFEE96),
+                        alpha = 0.78f * contentAlpha
+                    )
+                }
+            }
         }
 
         // Radiant light leaking out of the closed/cracking chest seam right before bursting open!
@@ -932,48 +1383,90 @@ internal fun DrawScope.drawMonthlyRewardChest(
     }
 
     // =========================================================================
-    // LAYER 6 (FRONT LATCH): Bone-Shaped Padlock at exact geo.lockCenter / geo.keyholeCenter!
+    // LAYER 6 (FRONT LATCH): Tier-distinct padlock at exact geo.lockCenter / geo.keyholeCenter!
+    // When restUnlockedLockOnGround is true (already-opened chest on home), the unlocked padlock
+    // lies tilted on the ground beside the front base of the chest with its shackle popped open.
     // =========================================================================
-    val lockAlpha = ((1f - lockPopProgress * 1.05f) * contentAlpha).coerceIn(0f, 1f)
-    if (lockAlpha > 0.02f) {
-        val popArcX = lockPopProgress * u * 0.14f
-        val popArcY = -sin(lockPopProgress * PI.toFloat()) * u * 0.16f + lockPopProgress * lockPopProgress * u * 0.18f
-        val lockCenterX = geo.lockCenter.x + lockShakeOffsetPx + popArcX
-        val lockCenterY = geo.lockCenter.y + popArcY
-        val lockRot = lockPopProgress * 32f + lockShakeOffsetPx * 0.62f
-        val shackleOpenOffset = u * (
-            clampedShackle * 0.036f +
-                lockPopProgress * 0.026f +
-                (if (clampedOpen > 0.05f && clampedShackle < 0.01f) 0.026f else 0f)
-            )
+    if (restUnlockedLockOnGround) {
+        val dropCenter = Offset(
+            x = cx + chestW * 0.30f,
+            y = baseBottom - u * 0.005f
+        )
+        val dropW = geo.lockWidth * 0.96f
+        val dropH = geo.lockHeight * 0.96f
+        // Soft ground shadow underneath the fallen padlock
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF1F1713).copy(alpha = 0.32f * contentAlpha),
+                    Color(0xFF1F1713).copy(alpha = 0.12f * contentAlpha),
+                    Color.Transparent
+                ),
+                center = Offset(dropCenter.x + u * 0.012f, dropCenter.y + u * 0.048f),
+                radius = dropW * 0.72f
+            ),
+            topLeft = Offset(dropCenter.x - dropW * 0.58f, dropCenter.y + u * 0.016f),
+            size = Size(dropW * 1.24f, dropH * 0.62f)
+        )
         withTransform({
-            rotate(degrees = lockRot, pivot = Offset(lockCenterX, lockCenterY))
+            rotate(degrees = 56f, pivot = dropCenter)
         }) {
             drawBonePadlock(
-                center = Offset(lockCenterX, lockCenterY),
-                width = geo.lockWidth,
-                height = geo.lockHeight,
-                shackleLift = shackleOpenOffset,
+                center = dropCenter,
+                width = dropW,
+                height = dropH,
+                shackleLift = u * 0.064f,
                 palette = palette,
-                isRoyalGold = tier == MonthlyChestTier.GOLD,
-                strokeW = strokeW * 0.88f,
-                alpha = lockAlpha,
-                scratch = scratch
+                tier = tier,
+                strokeW = strokeW * 0.84f,
+                alpha = contentAlpha,
+                scratch = scratch,
+                shackleSwungOpen = true
             )
+        }
+    } else {
+        val lockAlpha = ((1f - lockPopProgress * 1.05f) * contentAlpha).coerceIn(0f, 1f)
+        if (lockAlpha > 0.02f) {
+            val popArcX = lockPopProgress * u * 0.14f
+            val popArcY = -sin(lockPopProgress * PI.toFloat()) * u * 0.16f + lockPopProgress * lockPopProgress * u * 0.18f
+            val lockCenterX = geo.lockCenter.x + lockShakeOffsetPx + popArcX
+            val lockCenterY = geo.lockCenter.y + popArcY
+            val lockRot = lockPopProgress * 32f + lockShakeOffsetPx * 0.62f
+            val shackleOpenOffset = u * (
+                clampedShackle * 0.036f +
+                    lockPopProgress * 0.026f +
+                    (if (clampedOpen > 0.05f && clampedShackle < 0.01f) 0.026f else 0f)
+                )
+            withTransform({
+                rotate(degrees = lockRot, pivot = Offset(lockCenterX, lockCenterY))
+            }) {
+                drawBonePadlock(
+                    center = Offset(lockCenterX, lockCenterY),
+                    width = geo.lockWidth,
+                    height = geo.lockHeight,
+                    shackleLift = shackleOpenOffset,
+                    palette = palette,
+                    tier = tier,
+                    strokeW = strokeW * 0.88f,
+                    alpha = lockAlpha,
+                    scratch = scratch
+                )
+            }
         }
     }
 
     // =========================================================================
-    // LAYER 7 (FOREGROUND GLARE): Light spill over rim, aura rings, sparkles & rising motes
+    // LAYER 7 (FOREGROUND GLARE): Subtle treasure sparkles & shimmer right on the piled hoard!
     // =========================================================================
-    if (clampedRise > 0.02f) {
-        drawMysteryForegroundLightEffects(
+    if (treasureReveal > 0.05f) {
+        drawTreasureForegroundSparkles(
+            tier = tier,
             spec = lightSpec,
-            silhouetteCenter = silhouetteCenter,
+            treasureCenter = treasureFocusCenter,
             mouthY = baseTop,
             chestW = chestW,
             u = u,
-            riseProgress = clampedRise,
+            revealProgress = treasureReveal,
             glowPhase = glowPhase,
             pulse = pulse,
             contentAlpha = contentAlpha,
@@ -1070,165 +1563,385 @@ private fun DrawScope.drawMysteryBackRaysAndHalo(
     }
 }
 
-private fun DrawScope.drawMysterySilhouetteObject(
-    spec: MysteryLightSpec,
-    center: Offset,
+/**
+ * Renders a layered, gleaming treasure hoard piled INSIDE the open chest cavity.
+ * Volume, height, coin density, and jewel richness escalate unmistakably:
+ *   - BRONZE (나무 상자): cozy modest pile nestled low inside the mouth
+ *   - SILVER (은 상자): generous medium-high heap of gold & silver coins + sapphire jewels
+ *   - GOLD (황동 상자): towering overflowing royal treasure mountain brimming edge-to-edge!
+ */
+private fun DrawScope.drawPiledTreasureInsideChest(
+    tier: MonthlyChestTier,
+    cx: Float,
+    chestW: Float,
+    baseTop: Float,
     u: Float,
-    riseProgress: Float,
-    pulse: Float,
+    revealProgress: Float,
+    strokeW: Float,
     contentAlpha: Float,
     scratch: ChestDrawScratch
 ) {
-    val scaleFactor = (0.36f + 0.64f * riseProgress).coerceIn(0.2f, 1.08f)
-    val r = u * spec.silhouetteRadiusFactor * scaleFactor
-    val objAlpha = (riseProgress * 1.35f).coerceIn(0f, 1f) * contentAlpha
+    val ease = 1f - (1f - revealProgress) * (1f - revealProgress)
+    val moundScaleY = (0.35f + 0.65f * ease).coerceIn(0.2f, 1.04f)
+    val alpha = (revealProgress * 1.4f).coerceIn(0f, 1f) * contentAlpha
+    val coinStroke = (strokeW * 0.48f).coerceIn(1.0.dp.toPx(), 2.2.dp.toPx())
 
-    // 1) Intense tight eclipse corona directly behind the black object so light pours off its contour!
-    val coronaR = u * spec.coronaRadiusFactor * scaleFactor * pulse
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                spec.coreColor.copy(alpha = (0.98f * objAlpha).coerceIn(0f, 1f)),
-                spec.midColor.copy(alpha = (0.72f * objAlpha).coerceIn(0f, 1f)),
-                spec.outerColor.copy(alpha = (0.24f * objAlpha).coerceIn(0f, 1f)),
-                Color.Transparent
-            ),
-            center = center,
-            radius = coronaR.coerceAtLeast(1f)
-        ),
-        radius = coronaR,
-        center = center
-    )
+    // 1) Rich base mound silhouette (gives dense volume behind every individually drawn coin & gem!)
+    val moundHalfW = chestW * when (tier) {
+        MonthlyChestTier.BRONZE -> 0.36f
+        MonthlyChestTier.SILVER -> 0.43f
+        MonthlyChestTier.GOLD -> 0.47f
+    }
+    val peakH = u * when (tier) {
+        MonthlyChestTier.BRONZE -> 0.068f
+        MonthlyChestTier.SILVER -> 0.145f
+        MonthlyChestTier.GOLD -> 0.235f
+    } * moundScaleY
+    val moundBottomY = baseTop + u * 0.032f
 
-    // 2) Sculpted enigmatic dark mystery silhouette object (zero concrete item details revealed!)
-    val path = scratch.silhouettePath
-    buildMysterySilhouettePath(path, center, r)
-
-    // Soft outer glowing halo stroke wrapping tightly around the silhouette edge
-    val outerRimW = (r * 0.24f).coerceIn(2.2f, 10f)
-    drawPath(
-        path = path,
-        color = spec.midColor.copy(alpha = (0.68f * objAlpha).coerceIn(0f, 1f)),
-        style = Stroke(width = outerRimW, join = StrokeJoin.Round, cap = StrokeCap.Round)
-    )
-
-    // Solid pitch-black silhouette interior (mysterious, unreadable contents!)
-    drawPath(
-        path = path,
-        brush = Brush.radialGradient(
-            colors = listOf(
-                Color(0xFF171522).copy(alpha = objAlpha),
-                Color(0xFF0A0910).copy(alpha = objAlpha),
-                Color(0xFF050408).copy(alpha = objAlpha)
-            ),
-            center = Offset(center.x, center.y - r * 0.16f),
-            radius = (r * 1.25f).coerceAtLeast(1f)
+    val moundPath = scratch.silhouettePath.apply {
+        rewind()
+        moveTo(cx - moundHalfW, moundBottomY)
+        cubicTo(
+            cx - moundHalfW * 0.92f, baseTop - peakH * 0.62f,
+            cx - moundHalfW * 0.44f, baseTop - peakH * 1.06f,
+            cx, baseTop - peakH
         )
-    )
-
-    // Crisp luminous backlit rim hugging the dark silhouette contour
-    val innerRimW = (r * 0.085f).coerceIn(1.2f, 3.8f)
+        cubicTo(
+            cx + moundHalfW * 0.44f, baseTop - peakH * 1.06f,
+            cx + moundHalfW * 0.92f, baseTop - peakH * 0.62f,
+            cx + moundHalfW, moundBottomY
+        )
+        close()
+    }
+    val moundColors = when (tier) {
+        MonthlyChestTier.BRONZE -> listOf(Color(0xFFF3C65D), Color(0xFFD08D2B), Color(0xFF7D4912))
+        MonthlyChestTier.SILVER -> listOf(Color(0xFFFFEE96), Color(0xFFE4B438), Color(0xFF8B6215))
+        MonthlyChestTier.GOLD -> listOf(Color(0xFFFFF8B8), Color(0xFFFFC92C), Color(0xFFA66408))
+    }
     drawPath(
-        path = path,
-        color = spec.rimColor.copy(alpha = (0.94f * objAlpha).coerceIn(0f, 1f)),
-        style = Stroke(width = innerRimW, join = StrokeJoin.Round, cap = StrokeCap.Round)
+        path = moundPath,
+        brush = Brush.verticalGradient(
+            colors = moundColors,
+            startY = baseTop - peakH,
+            endY = moundBottomY
+        ),
+        alpha = alpha
+    )
+    drawPath(
+        path = moundPath,
+        color = ChestInkOutline.copy(alpha = 0.72f * alpha),
+        style = Stroke(width = coinStroke * 1.15f, join = StrokeJoin.Round)
+    )
+
+    val coinRx = u * 0.039f
+    val coinRy = u * 0.024f
+
+    fun coinAt(nx: Float, nh: Float, isSilver: Boolean = false, scale: Float = 1f) {
+        drawTreasureCoin(
+            center = Offset(cx + nx * chestW, baseTop - nh * peakH),
+            rx = coinRx * scale,
+            ry = coinRy * scale,
+            isSilver = isSilver,
+            strokeW = coinStroke,
+            alpha = alpha
+        )
+    }
+
+    when (tier) {
+        MonthlyChestTier.BRONZE -> {
+            // Back/upper cozy layer (4 coins)
+            coinAt(-0.18f, 0.56f, scale = 0.90f)
+            coinAt(-0.06f, 0.76f, scale = 0.94f)
+            coinAt(0.08f, 0.74f, scale = 0.94f)
+            coinAt(0.19f, 0.52f, scale = 0.90f)
+            // Front rim-level layer (5 coins)
+            coinAt(-0.26f, 0.16f, scale = 0.96f)
+            coinAt(-0.13f, 0.24f, scale = 1.00f)
+            coinAt(0.00f, 0.28f, scale = 1.02f)
+            coinAt(0.14f, 0.22f, scale = 1.00f)
+            coinAt(0.26f, 0.14f, scale = 0.96f)
+            // 2 warm honey/amber gems + 1 cute golden bone medallion nestled in the center
+            drawFacetedGem(
+                center = Offset(cx - chestW * 0.16f, baseTop - peakH * 0.42f),
+                radius = u * 0.025f,
+                color = Color(0xFFE6842A),
+                highlight = Color(0xFFFFE5B4),
+                strokeW = coinStroke,
+                alpha = alpha
+            )
+            drawFacetedGem(
+                center = Offset(cx + chestW * 0.17f, baseTop - peakH * 0.36f),
+                radius = u * 0.024f,
+                color = Color(0xFFD96432),
+                highlight = Color(0xFFFFD6C2),
+                strokeW = coinStroke,
+                alpha = alpha
+            )
+            drawTreasureBoneToken(
+                center = Offset(cx, baseTop - peakH * 0.58f),
+                width = u * 0.072f,
+                rotationDeg = -10f,
+                isSilver = false,
+                strokeW = coinStroke,
+                alpha = alpha
+            )
+        }
+
+        MonthlyChestTier.SILVER -> {
+            // Top crest layer (4 coins)
+            coinAt(-0.14f, 0.84f, isSilver = true, scale = 0.90f)
+            coinAt(-0.02f, 0.94f, isSilver = false, scale = 0.94f)
+            coinAt(0.10f, 0.86f, isSilver = true, scale = 0.90f)
+            coinAt(0.21f, 0.68f, isSilver = false, scale = 0.90f)
+            // Mid heaped layer (7 coins alternating gleaming gold & polished silver)
+            coinAt(-0.28f, 0.50f, isSilver = false, scale = 0.94f)
+            coinAt(-0.18f, 0.58f, isSilver = false, scale = 0.98f)
+            coinAt(-0.07f, 0.64f, isSilver = true, scale = 0.98f)
+            coinAt(0.05f, 0.62f, isSilver = false, scale = 1.00f)
+            coinAt(0.16f, 0.54f, isSilver = true, scale = 0.96f)
+            coinAt(0.28f, 0.44f, isSilver = false, scale = 0.94f)
+            coinAt(-0.24f, 0.70f, isSilver = true, scale = 0.88f)
+            // Front heaped layer (7 coins)
+            coinAt(-0.34f, 0.16f, isSilver = true, scale = 0.96f)
+            coinAt(-0.22f, 0.24f, isSilver = false, scale = 1.02f)
+            coinAt(-0.10f, 0.28f, isSilver = false, scale = 1.04f)
+            coinAt(0.02f, 0.26f, isSilver = true, scale = 1.04f)
+            coinAt(0.14f, 0.28f, isSilver = false, scale = 1.02f)
+            coinAt(0.25f, 0.22f, isSilver = true, scale = 0.98f)
+            coinAt(0.35f, 0.14f, isSilver = false, scale = 0.94f)
+            // 5 vivid faceted jewels (sapphire, turquoise, crystal, rose) nestled throughout the heap
+            drawFacetedGem(Offset(cx - chestW * 0.20f, baseTop - peakH * 0.46f), u * 0.030f, Color(0xFF2ECDF2), Color(0xFFE0FDFF), coinStroke, alpha)
+            drawFacetedGem(Offset(cx + chestW * 0.19f, baseTop - peakH * 0.48f), u * 0.032f, Color(0xFF2896F0), Color(0xFFD6F1FF), coinStroke, alpha)
+            drawFacetedGem(Offset(cx - chestW * 0.03f, baseTop - peakH * 0.82f), u * 0.034f, Color(0xFF39DDF7), Color(0xFFFFFFFF), coinStroke, alpha)
+            drawFacetedGem(Offset(cx + chestW * 0.28f, baseTop - peakH * 0.26f), u * 0.025f, Color(0xFFEC5A9A), Color(0xFFFFD8E8), coinStroke, alpha)
+            drawFacetedGem(Offset(cx - chestW * 0.29f, baseTop - peakH * 0.28f), u * 0.025f, Color(0xFF56C9FF), Color(0xFFE8F9FF), coinStroke, alpha)
+            // Gleaming silver-gold bone medallion nestled prominently on the front slope
+            drawTreasureBoneToken(
+                center = Offset(cx + chestW * 0.04f, baseTop - peakH * 0.44f),
+                width = u * 0.082f,
+                rotationDeg = 8f,
+                isSilver = true,
+                strokeW = coinStroke,
+                alpha = alpha
+            )
+        }
+
+        MonthlyChestTier.GOLD -> {
+            // Tier 4 Peak mountain (5 coins right up to the overflowing summit!)
+            coinAt(-0.15f, 0.88f, scale = 0.92f)
+            coinAt(-0.05f, 0.98f, scale = 0.96f)
+            coinAt(0.06f, 0.96f, scale = 0.96f)
+            coinAt(0.16f, 0.86f, scale = 0.92f)
+            coinAt(0.00f, 0.84f, scale = 1.00f)
+            // Tier 3 Upper slope (7 coins)
+            coinAt(-0.28f, 0.66f, scale = 0.94f)
+            coinAt(-0.19f, 0.72f, scale = 0.98f)
+            coinAt(-0.09f, 0.74f, scale = 1.00f)
+            coinAt(0.02f, 0.72f, scale = 1.00f)
+            coinAt(0.12f, 0.74f, scale = 0.98f)
+            coinAt(0.22f, 0.68f, scale = 0.96f)
+            coinAt(0.30f, 0.60f, scale = 0.92f)
+            // Tier 2 Mid overflowing slope (8 coins)
+            coinAt(-0.36f, 0.40f, scale = 0.96f)
+            coinAt(-0.26f, 0.48f, scale = 1.02f)
+            coinAt(-0.15f, 0.52f, scale = 1.04f)
+            coinAt(-0.04f, 0.50f, scale = 1.04f)
+            coinAt(0.07f, 0.52f, scale = 1.04f)
+            coinAt(0.18f, 0.48f, scale = 1.02f)
+            coinAt(0.28f, 0.44f, scale = 0.98f)
+            coinAt(0.37f, 0.36f, scale = 0.94f)
+            // Tier 1 Front brimming edge-to-edge layer (8 coins)
+            coinAt(-0.40f, 0.14f, scale = 0.96f)
+            coinAt(-0.30f, 0.22f, scale = 1.04f)
+            coinAt(-0.19f, 0.26f, scale = 1.06f)
+            coinAt(-0.07f, 0.24f, scale = 1.06f)
+            coinAt(0.05f, 0.26f, scale = 1.06f)
+            coinAt(0.17f, 0.24f, scale = 1.04f)
+            coinAt(0.29f, 0.20f, scale = 1.02f)
+            coinAt(0.40f, 0.14f, scale = 0.96f)
+
+            // Graceful royal pearl necklace draped across the golden mountain slope!
+            for (i in 0..7) {
+                val t = i / 7f
+                val px = cx + (-0.28f + 0.56f * t) * chestW
+                val dip = sin(t * PI.toFloat()) * peakH * 0.24f
+                val py = baseTop - peakH * 0.58f + dip
+                drawCircle(color = Color(0xFFFFFAF0).copy(alpha = alpha), radius = u * 0.014f, center = Offset(px, py))
+                drawCircle(color = ChestInkOutline.copy(alpha = 0.72f * alpha), radius = u * 0.014f, center = Offset(px, py), style = Stroke(coinStroke * 0.75f))
+            }
+
+            // 9 rich royal jewels (rubies, emeralds, sapphires, amethysts, diamond) studded across the mountain!
+            drawFacetedGem(Offset(cx - chestW * 0.24f, baseTop - peakH * 0.56f), u * 0.034f, Color(0xFFF03C72), Color(0xFFFFD6E4), coinStroke, alpha)
+            drawFacetedGem(Offset(cx + chestW * 0.23f, baseTop - peakH * 0.58f), u * 0.035f, Color(0xFF28C97E), Color(0xFFD2FFE9), coinStroke, alpha)
+            drawFacetedGem(Offset(cx - chestW * 0.09f, baseTop - peakH * 0.76f), u * 0.036f, Color(0xFF33B8FF), Color(0xFFE0F7FF), coinStroke, alpha)
+            drawFacetedGem(Offset(cx + chestW * 0.10f, baseTop - peakH * 0.78f), u * 0.034f, Color(0xFFA855F7), Color(0xFFF3E2FF), coinStroke, alpha)
+            drawFacetedGem(Offset(cx - chestW * 0.33f, baseTop - peakH * 0.28f), u * 0.028f, Color(0xFF28C97E), Color(0xFFD2FFE9), coinStroke, alpha)
+            drawFacetedGem(Offset(cx + chestW * 0.32f, baseTop - peakH * 0.30f), u * 0.028f, Color(0xFFF03C72), Color(0xFFFFD6E4), coinStroke, alpha)
+            drawFacetedGem(Offset(cx - chestW * 0.14f, baseTop - peakH * 0.30f), u * 0.030f, Color(0xFFFFB72B), Color(0xFFFFF8C8), coinStroke, alpha)
+            drawFacetedGem(Offset(cx + chestW * 0.13f, baseTop - peakH * 0.32f), u * 0.030f, Color(0xFF33B8FF), Color(0xFFE0F7FF), coinStroke, alpha)
+            drawFacetedGem(Offset(cx, baseTop - peakH * 0.96f), u * 0.042f, Color(0xFFF03C72), Color(0xFFFFFFFF), coinStroke, alpha)
+
+            // Golden royal bone relic nestled prominently on the front treasure slope!
+            drawTreasureBoneToken(
+                center = Offset(cx - chestW * 0.01f, baseTop - peakH * 0.42f),
+                width = u * 0.090f,
+                rotationDeg = -7f,
+                isSilver = false,
+                strokeW = coinStroke,
+                alpha = alpha
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawTreasureCoin(
+    center: Offset,
+    rx: Float,
+    ry: Float,
+    isSilver: Boolean,
+    strokeW: Float,
+    alpha: Float
+) {
+    val edgeCol = if (isSilver) Color(0xFF7B95AA) else Color(0xFFB5720A)
+    val topLight = if (isSilver) Color(0xFFFFFFFF) else Color(0xFFFFF6A8)
+    val topMid = if (isSilver) Color(0xFFD7E6F2) else Color(0xFFFFCB32)
+    val topDark = if (isSilver) Color(0xFF9AB4C8) else Color(0xFFD88F12)
+    val thickness = ry * 0.48f
+
+    // Coin lower cylindrical thickness
+    drawOval(
+        color = edgeCol.copy(alpha = alpha),
+        topLeft = Offset(center.x - rx, center.y - ry + thickness),
+        size = Size(rx * 2f, ry * 2f)
+    )
+    drawOval(
+        color = ChestInkOutline.copy(alpha = 0.85f * alpha),
+        topLeft = Offset(center.x - rx, center.y - ry + thickness),
+        size = Size(rx * 2f, ry * 2f),
+        style = Stroke(width = strokeW)
+    )
+    // Coin gleaming top face
+    drawOval(
+        brush = Brush.linearGradient(
+            colors = listOf(topLight, topMid, topDark),
+            start = Offset(center.x - rx, center.y - ry),
+            end = Offset(center.x + rx, center.y + ry)
+        ),
+        topLeft = Offset(center.x - rx, center.y - ry),
+        size = Size(rx * 2f, ry * 2f),
+        alpha = alpha
+    )
+    // Inner stamped rim shine
+    drawOval(
+        color = topLight.copy(alpha = 0.65f * alpha),
+        topLeft = Offset(center.x - rx * 0.62f, center.y - ry * 0.56f),
+        size = Size(rx * 1.24f, ry * 1.12f),
+        style = Stroke(width = strokeW * 0.65f)
+    )
+    drawOval(
+        color = ChestInkOutline.copy(alpha = 0.88f * alpha),
+        topLeft = Offset(center.x - rx, center.y - ry),
+        size = Size(rx * 2f, ry * 2f),
+        style = Stroke(width = strokeW)
     )
 }
 
-/**
- * Enigmatic shrouded mystery artifact silhouette: symmetrical domed crest, soft organic shoulders,
- * subtly tapered lower body — unmistakably a mysterious solid treasure object without spoiling contents.
- */
-private fun buildMysterySilhouettePath(path: Path, center: Offset, r: Float) {
-    val cx = center.x
-    val cy = center.y
-    path.rewind()
-    path.moveTo(cx, cy - r * 1.06f)
-    // Upper-right mystical dome & shoulder
-    path.cubicTo(
-        cx + r * 0.42f, cy - r * 1.02f,
-        cx + r * 0.88f, cy - r * 0.62f,
-        cx + r * 0.86f, cy - r * 0.14f
-    )
-    // Right waist & rounded lower relic curve
-    path.cubicTo(
-        cx + r * 0.84f, cy + r * 0.28f,
-        cx + r * 0.64f, cy + r * 0.72f,
-        cx + r * 0.32f, cy + r * 0.90f
-    )
-    // Smooth bottom keel
-    path.quadraticTo(
-        cx, cy + r * 1.02f,
-        cx - r * 0.32f, cy + r * 0.90f
-    )
-    // Left lower relic curve & waist
-    path.cubicTo(
-        cx - r * 0.64f, cy + r * 0.72f,
-        cx - r * 0.84f, cy + r * 0.28f,
-        cx - r * 0.86f, cy - r * 0.14f
-    )
-    // Upper-left shoulder & mystical dome back to apex
-    path.cubicTo(
-        cx - r * 0.88f, cy - r * 0.62f,
-        cx - r * 0.42f, cy - r * 1.02f,
-        cx, cy - r * 1.06f
-    )
-    path.close()
+private fun DrawScope.drawTreasureBoneToken(
+    center: Offset,
+    width: Float,
+    rotationDeg: Float,
+    isSilver: Boolean,
+    strokeW: Float,
+    alpha: Float
+) {
+    val light = if (isSilver) Color(0xFFFFFFFF) else Color(0xFFFFF7B2)
+    val dark = if (isSilver) Color(0xFF9CB4C7) else Color(0xFFD99014)
+    val barHalfW = width * 0.34f
+    val barHalfH = width * 0.14f
+    val knobR = width * 0.17f
+    val outline = ChestInkOutline.copy(alpha = 0.88f * alpha)
+    withTransform({
+        rotate(degrees = rotationDeg, pivot = center)
+    }) {
+        val k1 = Offset(center.x - barHalfW, center.y - knobR * 0.58f)
+        val k2 = Offset(center.x - barHalfW, center.y + knobR * 0.58f)
+        val k3 = Offset(center.x + barHalfW, center.y - knobR * 0.58f)
+        val k4 = Offset(center.x + barHalfW, center.y + knobR * 0.58f)
+        val oR = knobR + strokeW * 0.85f
+        drawCircle(outline, oR, k1)
+        drawCircle(outline, oR, k2)
+        drawCircle(outline, oR, k3)
+        drawCircle(outline, oR, k4)
+        drawRoundRect(
+            color = outline,
+            topLeft = Offset(center.x - barHalfW - strokeW * 0.3f, center.y - barHalfH - strokeW * 0.85f),
+            size = Size((barHalfW + strokeW * 0.3f) * 2f, (barHalfH + strokeW * 0.85f) * 2f),
+            cornerRadius = CornerRadius(barHalfH, barHalfH)
+        )
+        val fill = Brush.verticalGradient(listOf(light, dark), center.y - knobR * 1.5f, center.y + knobR * 1.5f)
+        drawCircle(fill, knobR, k1, alpha = alpha)
+        drawCircle(fill, knobR, k2, alpha = alpha)
+        drawCircle(fill, knobR, k3, alpha = alpha)
+        drawCircle(fill, knobR, k4, alpha = alpha)
+        drawRoundRect(
+            brush = fill,
+            topLeft = Offset(center.x - barHalfW, center.y - barHalfH),
+            size = Size(barHalfW * 2f, barHalfH * 2f),
+            cornerRadius = CornerRadius(barHalfH, barHalfH),
+            alpha = alpha
+        )
+    }
 }
 
-private fun DrawScope.drawMysteryForegroundLightEffects(
+private fun DrawScope.drawTreasureForegroundSparkles(
+    tier: MonthlyChestTier,
     spec: MysteryLightSpec,
-    silhouetteCenter: Offset,
+    treasureCenter: Offset,
     mouthY: Float,
     chestW: Float,
     u: Float,
-    riseProgress: Float,
+    revealProgress: Float,
     glowPhase: Float,
     pulse: Float,
     contentAlpha: Float,
     scratch: ChestDrawScratch
 ) {
-    val fxAlpha = (riseProgress * contentAlpha).coerceIn(0f, 1f)
+    val fxAlpha = (revealProgress * contentAlpha).coerceIn(0f, 1f)
 
-    // 1) Soft luminous rim spill over the chest opening
-    val spillR = chestW * 0.52f * pulse
+    // 1) Soft warm rim sheen over the chest opening
+    val spillR = chestW * 0.48f * pulse
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
-                spec.coreColor.copy(alpha = (0.48f * fxAlpha).coerceIn(0f, 1f)),
-                spec.midColor.copy(alpha = (0.22f * fxAlpha).coerceIn(0f, 1f)),
+                spec.coreColor.copy(alpha = (0.34f * fxAlpha).coerceIn(0f, 1f)),
+                spec.midColor.copy(alpha = (0.16f * fxAlpha).coerceIn(0f, 1f)),
                 Color.Transparent
             ),
-            center = Offset(silhouetteCenter.x, mouthY),
+            center = Offset(treasureCenter.x, mouthY),
             radius = spillR.coerceAtLeast(1f)
         ),
-        topLeft = Offset(silhouetteCenter.x - spillR, mouthY - u * 0.08f),
-        size = Size(spillR * 2f, u * 0.16f)
+        topLeft = Offset(treasureCenter.x - spillR, mouthY - u * 0.06f),
+        size = Size(spillR * 2f, u * 0.12f)
     )
 
-    // 2) Expanding pulsing light aura rings emanating from the black silhouette (Silver: 1, Gold: 2)
-    for (ringIdx in 0 until spec.ringCount) {
-        val ringPhase = (glowPhase + ringIdx * 0.5f) % 1f
-        val ringR = u * (spec.silhouetteRadiusFactor * 0.95f + ringPhase * spec.haloRadiusFactor * 0.72f)
-        val ringAlpha = ((1f - ringPhase) * 0.58f * fxAlpha).coerceIn(0f, 1f)
-        if (ringAlpha > 0.02f) {
-            drawCircle(
-                color = (if (ringIdx == 0) spec.coreColor else spec.midColor).copy(alpha = ringAlpha),
-                radius = ringR,
-                center = silhouetteCenter,
-                style = Stroke(width = (u * 0.012f * (1f - ringPhase * 0.55f)).coerceAtLeast(1f))
-            )
-        }
+    // 2) Gentle floating shimmer motes drifting softly off the piled coins
+    val moteTotal = when (tier) {
+        MonthlyChestTier.BRONZE -> 3
+        MonthlyChestTier.SILVER -> 6
+        MonthlyChestTier.GOLD -> 10
+    }.coerceAtMost(MoteXOffsets.size)
+    val driftHeight = u * when (tier) {
+        MonthlyChestTier.BRONZE -> 0.16f
+        MonthlyChestTier.SILVER -> 0.24f
+        MonthlyChestTier.GOLD -> 0.34f
     }
-
-    // 3) Rising luminous light motes drifting up from the chest & silhouette
-    val moteTotal = spec.moteCount.coerceAtMost(MoteXOffsets.size)
     for (i in 0 until moteTotal) {
         val p = (glowPhase + MotePhaseOffsets[i]) % 1f
-        val mx = silhouetteCenter.x + MoteXOffsets[i] * chestW * (0.75f + 0.35f * p)
-        val my = mouthY - p * u * (spec.riseHeightFactor + spec.rayLengthFactor * 0.58f)
-        val mAlpha = (sin(p * PI.toFloat()) * 0.85f * fxAlpha).coerceIn(0f, 1f)
-        val mRadius = u * (0.010f + (i % 3) * 0.0045f) * (1f - p * 0.35f)
+        val mx = treasureCenter.x + MoteXOffsets[i] * chestW * 0.82f
+        val my = mouthY - u * 0.03f - p * driftHeight
+        val mAlpha = (sin(p * PI.toFloat()) * 0.78f * fxAlpha).coerceIn(0f, 1f)
+        val mRadius = u * (0.009f + (i % 3) * 0.004f) * (1f - p * 0.35f)
         if (mAlpha > 0.02f) {
             drawCircle(
                 color = (if (i % 2 == 0) spec.sparklePrimary else spec.sparkleSecondary).copy(alpha = mAlpha),
@@ -1238,16 +1951,28 @@ private fun DrawScope.drawMysteryForegroundLightEffects(
         }
     }
 
-    // 4) Crisp twinkling 4-point star sparkles radiating around the black silhouette
-    val sparkleTotal = spec.sparkleCount.coerceAtMost(SparkleAnglesDeg.size)
-    val baseOrbitR = u * spec.silhouetteRadiusFactor
+    // 3) Crisp twinkling 4-point star sparkles resting right across the piled coins & jewels!
+    val sparkleTotal = when (tier) {
+        MonthlyChestTier.BRONZE -> 4
+        MonthlyChestTier.SILVER -> 8
+        MonthlyChestTier.GOLD -> 13
+    }.coerceAtMost(SparkleAnglesDeg.size)
+    val spreadX = chestW * when (tier) {
+        MonthlyChestTier.BRONZE -> 0.34f
+        MonthlyChestTier.SILVER -> 0.42f
+        MonthlyChestTier.GOLD -> 0.47f
+    }
+    val spreadY = u * when (tier) {
+        MonthlyChestTier.BRONZE -> 0.075f
+        MonthlyChestTier.SILVER -> 0.145f
+        MonthlyChestTier.GOLD -> 0.225f
+    }
     for (i in 0 until sparkleTotal) {
-        val twinkle = 0.38f + 0.62f * abs(sin((glowPhase * 2f * PI + i * 0.95).toFloat()))
+        val twinkle = 0.32f + 0.68f * abs(sin((glowPhase * 2f * PI + i * 1.07).toFloat()))
         val angleRad = SparkleAnglesDeg[i] * (PI / 180.0)
-        val dist = baseOrbitR * SparkleDistMultipliers[i] * (0.94f + 0.08f * twinkle)
-        val sx = silhouetteCenter.x + (cos(angleRad) * dist).toFloat()
-        val sy = silhouetteCenter.y + (sin(angleRad) * dist).toFloat()
-        val sr = u * SparkleSizeMultipliers[i] * (0.62f + 0.52f * twinkle)
+        val sx = treasureCenter.x + (cos(angleRad) * spreadX * (0.55f + 0.45f * ((i * 29) % 10) / 10f)).toFloat()
+        val sy = mouthY - abs(sin(angleRad)).toFloat() * spreadY - u * 0.012f
+        val sr = u * SparkleSizeMultipliers[i] * (0.58f + 0.48f * twinkle)
         val col = if (i % 2 == 0) spec.sparklePrimary else spec.sparkleSecondary
         drawFourPointSparkleFast(
             path = scratch.sparklePath,
@@ -1282,16 +2007,24 @@ private fun DrawScope.drawBonePadlock(
     height: Float,
     shackleLift: Float,
     palette: ChestPalette,
-    isRoyalGold: Boolean,
+    tier: MonthlyChestTier,
     strokeW: Float,
     alpha: Float,
-    scratch: ChestDrawScratch
+    scratch: ChestDrawScratch,
+    shackleSwungOpen: Boolean = false
 ) {
+    val isSilver = tier == MonthlyChestTier.SILVER
+    val isRoyalBrass = tier == MonthlyChestTier.GOLD
     val shackleW = width * 0.44f
     val shackleH = height * 0.95f
     val shackleTop = center.y - height * 0.45f - shackleH * 0.72f - shackleLift
 
-    // Padlock shackle arch
+    // Padlock shackle arch (swings visibly open off the right post when unlocked on the ground)
+    val rightLegEndY = if (shackleSwungOpen) {
+        center.y - height * 0.56f - shackleLift * 0.35f
+    } else {
+        center.y - height * 0.20f - shackleLift * 0.6f
+    }
     val shacklePath = scratch.shacklePath.apply {
         rewind()
         moveTo(center.x - shackleW * 0.5f, center.y - height * 0.20f)
@@ -1302,10 +2035,59 @@ private fun DrawScope.drawBonePadlock(
             sweepAngleDegrees = 180f,
             forceMoveTo = false
         )
-        lineTo(center.x + shackleW * 0.5f, center.y - height * 0.20f - shackleLift * 0.6f)
+        lineTo(center.x + shackleW * 0.5f, rightLegEndY)
     }
-    drawPath(shacklePath, color = ChestInkOutline.copy(alpha = alpha), style = Stroke(width = strokeW * 2.5f, cap = StrokeCap.Round))
-    drawPath(shacklePath, color = palette.trimLight.copy(alpha = alpha), style = Stroke(width = strokeW * 1.35f, cap = StrokeCap.Round))
+    val shackleOuterW = minOf(strokeW * 2.15f, shackleW * 0.38f)
+    val shackleInnerW = (shackleOuterW - strokeW * 0.90f).coerceAtLeast(shackleOuterW * 0.36f)
+    if (shackleSwungOpen) {
+        val hingePivot = Offset(center.x - shackleW * 0.5f, center.y - height * 0.28f)
+        withTransform({
+            rotate(degrees = -24f, pivot = hingePivot)
+        }) {
+            drawPath(shacklePath, color = ChestInkOutline.copy(alpha = alpha), style = Stroke(width = shackleOuterW, cap = StrokeCap.Round))
+            drawPath(shacklePath, color = palette.trimLight.copy(alpha = alpha), style = Stroke(width = shackleInnerW, cap = StrokeCap.Round))
+        }
+    } else {
+        drawPath(shacklePath, color = ChestInkOutline.copy(alpha = alpha), style = Stroke(width = shackleOuterW, cap = StrokeCap.Round))
+        drawPath(shacklePath, color = palette.trimLight.copy(alpha = alpha), style = Stroke(width = shackleInnerW, cap = StrokeCap.Round))
+    }
+
+    val outlineCol = ChestInkOutline.copy(alpha = alpha)
+
+    // Tier-distinct lock backing escutcheon (Silver: shield plate, Brass: ornate crested medallion)
+    if (isSilver) {
+        val shieldW = width * 0.54f
+        val shieldTop = center.y - height * 0.52f
+        val shieldBottom = center.y + height * 0.66f
+        val shieldPlate = scratch.secondaryPath.apply {
+            rewind()
+            moveTo(center.x - shieldW * 0.5f, shieldTop)
+            lineTo(center.x + shieldW * 0.5f, shieldTop)
+            lineTo(center.x + shieldW * 0.5f, center.y + height * 0.20f)
+            lineTo(center.x, shieldBottom)
+            lineTo(center.x - shieldW * 0.5f, center.y + height * 0.20f)
+            close()
+        }
+        drawPath(
+            shieldPlate,
+            brush = Brush.verticalGradient(listOf(palette.trimLight, palette.trimDark), shieldTop, shieldBottom),
+            alpha = alpha
+        )
+        drawPath(shieldPlate, color = outlineCol, style = Stroke(width = strokeW * 0.85f, join = StrokeJoin.Round))
+    } else if (isRoyalBrass) {
+        val crestR = height * 0.68f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(palette.trimLight, palette.trimMid, palette.trimDark),
+                center = center,
+                radius = crestR
+            ),
+            radius = crestR,
+            center = center,
+            alpha = alpha
+        )
+        drawCircle(color = outlineCol, radius = crestR, center = center, style = Stroke(width = strokeW * 0.85f))
+    }
 
     // Cute Dog-Bone Lock Body
     val knobR = height * 0.44f
@@ -1317,7 +2099,6 @@ private fun DrawScope.drawBonePadlock(
     val k4 = Offset(center.x + barHalfW, center.y + knobR * 0.48f)
 
     val outlineR = knobR + strokeW * 0.9f
-    val outlineCol = ChestInkOutline.copy(alpha = alpha)
     drawCircle(color = outlineCol, radius = outlineR, center = k1)
     drawCircle(color = outlineCol, radius = outlineR, center = k2)
     drawCircle(color = outlineCol, radius = outlineR, center = k3)
@@ -1346,23 +2127,30 @@ private fun DrawScope.drawBonePadlock(
         alpha = alpha
     )
 
-    // Royal Gold pink ruby halo ring around the keyhole so ALL 3 tiers show a clear keyhole!
-    if (isRoyalGold) {
+    // Jewel halo ring around keyhole for Silver (sapphire trim) and Brass (ruby halo)
+    if (isRoyalBrass) {
         drawCircle(
-            color = Color(0xFFF0508E).copy(alpha = alpha),
-            radius = height * 0.27f,
+            color = palette.gemColor.copy(alpha = alpha),
+            radius = height * 0.29f,
             center = center
         )
         drawCircle(
-            color = ChestInkOutline.copy(alpha = alpha),
-            radius = height * 0.27f,
+            color = outlineCol,
+            radius = height * 0.29f,
             center = center,
             style = Stroke(width = strokeW * 0.55f)
+        )
+    } else if (isSilver) {
+        drawCircle(
+            color = palette.gemColor.copy(alpha = 0.72f * alpha),
+            radius = height * 0.24f,
+            center = center,
+            style = Stroke(width = strokeW * 0.62f)
         )
     }
 
     // Center Keyhole (crisp metallic recess + clear dark slot aligned 0.0px to geo.keyholeCenter!)
-    val khR = height * (if (isRoyalGold) 0.132f else 0.150f)
+    val khR = height * (if (isRoyalBrass) 0.132f else 0.150f)
     val khCircleCenter = Offset(center.x, center.y - khR * 0.36f)
     drawCircle(
         color = palette.trimLight.copy(alpha = 0.65f * alpha),
@@ -1382,10 +2170,10 @@ private fun DrawScope.drawBonePadlock(
 }
 
 /**
- * 동/은/금 각각 색과 모양이 완전히 다른 열쇠를 그립니다.
- * - BRONZE: 따뜻한 동색 + 뼈다귀 고리 손잡이 + 사각 2날
- * - SILVER: 차가운 은/청록색 + 4각 별 다이아 보석 손잡이 + 3단 계단형 날
- * - GOLD: 화려한 황금/루비색 + 날개 왕관 손잡이 + 3갈래 왕실 문양 날
+ * 나무(무쇠) / 은 / 황동 상자에 어울리는 각기 다른 색과 모양의 열쇠를 그립니다.
+ * - BRONZE(나무 상자): 단단한 무쇠·원목 톤 + 뼈다귀 고리 손잡이 + 사각 2날
+ * - SILVER(은 상자): 차가운 브러시드 은/사파이어 톤 + 4각 별 다이아 보석 손잡이 + 3단 계단형 날
+ * - GOLD(황동 상자): 화려한 앤티크 황동/루비 톤 + 날개 왕관 손잡이 + 3갈래 왕실 문양 날
  */
 internal fun DrawScope.drawRewardKey(
     tier: MonthlyChestTier,
@@ -1394,7 +2182,8 @@ internal fun DrawScope.drawRewardKey(
     rotationDeg: Float = 0f,
     alpha: Float = 1f
 ) {
-    val strokeW = (length * 0.046f).coerceIn(1.2f, 3.6f)
+    val strokeW = (length * 0.042f).coerceIn(1.2.dp.toPx(), 3.4.dp.toPx())
+    val toothCornerR = CornerRadius(length * 0.018f, length * 0.018f)
     val leftX = center.x - length * 0.46f
     val rightX = center.x + length * 0.46f
     val bowCenterX = leftX + length * 0.21f
@@ -1403,16 +2192,16 @@ internal fun DrawScope.drawRewardKey(
 
     val (lightCol, midCol, darkCol, gemCol, gemHi) = when (tier) {
         MonthlyChestTier.BRONZE -> KeyColors(
-            Color(0xFFF0B47B), Color(0xFFCA7B42), Color(0xFF8B4B20),
-            Color(0xFFFFE0B2), Color(0xFFFFFFFF)
+            Color(0xFFB3BCC4), Color(0xFF6B747E), Color(0xFF393F46),
+            Color(0xFFD9985A), Color(0xFFFFE5C2)
         )
         MonthlyChestTier.SILVER -> KeyColors(
-            Color(0xFFF5FAFD), Color(0xFFBFD4E0), Color(0xFF7291A3),
-            Color(0xFF3CD9EB), Color(0xFFD2FCFF)
+            Color(0xFFFFFFFF), Color(0xFFC4D6E4), Color(0xFF6B8599),
+            Color(0xFF34D7F5), Color(0xFFD9FCFF)
         )
         MonthlyChestTier.GOLD -> KeyColors(
-            Color(0xFFFFF49E), Color(0xFFF8C32E), Color(0xFFBF7804),
-            Color(0xFFF23F82), Color(0xFFFFC9DF)
+            Color(0xFFFFF4A3), Color(0xFFE3AE2C), Color(0xFF945F08),
+            Color(0xFFF04174), Color(0xFFFFD0DF)
         )
     }
 
@@ -1450,8 +2239,8 @@ internal fun DrawScope.drawRewardKey(
                 val t1 = Rect(teethStartX, teethBaseY, teethStartX + length * 0.085f, teethBaseY + length * 0.145f)
                 val t2 = Rect(teethStartX + length * 0.125f, teethBaseY, teethStartX + length * 0.215f, teethBaseY + length * 0.185f)
                 listOf(t1, t2).forEach { r ->
-                    drawRoundRect(brush = metalBrush, topLeft = r.topLeft, size = r.size, cornerRadius = CornerRadius(strokeW, strokeW), alpha = alpha)
-                    drawRoundRect(color = ChestInkOutline.copy(alpha = alpha), topLeft = r.topLeft, size = r.size, cornerRadius = CornerRadius(strokeW, strokeW), style = Stroke(strokeW))
+                    drawRoundRect(brush = metalBrush, topLeft = r.topLeft, size = r.size, cornerRadius = toothCornerR, alpha = alpha)
+                    drawRoundRect(color = ChestInkOutline.copy(alpha = alpha), topLeft = r.topLeft, size = r.size, cornerRadius = toothCornerR, style = Stroke(strokeW))
                 }
             }
             MonthlyChestTier.SILVER -> {
@@ -1461,14 +2250,14 @@ internal fun DrawScope.drawRewardKey(
                     brush = metalBrush,
                     topLeft = Offset(collarX, center.y - shaftThickness * 0.85f),
                     size = Size(length * 0.055f, shaftThickness * 1.70f),
-                    cornerRadius = CornerRadius(strokeW, strokeW),
+                    cornerRadius = toothCornerR,
                     alpha = alpha
                 )
                 drawRoundRect(
                     color = ChestInkOutline.copy(alpha = alpha),
                     topLeft = Offset(collarX, center.y - shaftThickness * 0.85f),
                     size = Size(length * 0.055f, shaftThickness * 1.70f),
-                    cornerRadius = CornerRadius(strokeW, strokeW),
+                    cornerRadius = toothCornerR,
                     style = Stroke(strokeW * 0.9f)
                 )
                 val toothPath = Path().apply {
@@ -1495,14 +2284,14 @@ internal fun DrawScope.drawRewardKey(
                         brush = metalBrush,
                         topLeft = Offset(cxCol, center.y - shaftThickness * 0.95f),
                         size = Size(length * 0.045f, shaftThickness * 1.90f),
-                        cornerRadius = CornerRadius(strokeW, strokeW),
+                        cornerRadius = toothCornerR,
                         alpha = alpha
                     )
                     drawRoundRect(
                         color = ChestInkOutline.copy(alpha = alpha),
                         topLeft = Offset(cxCol, center.y - shaftThickness * 0.95f),
                         size = Size(length * 0.045f, shaftThickness * 1.90f),
-                        cornerRadius = CornerRadius(strokeW, strokeW),
+                        cornerRadius = toothCornerR,
                         style = Stroke(strokeW * 0.85f)
                     )
                 }

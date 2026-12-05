@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/itv_widget_card_bg"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="10dp">
+
+    <TextView
+        android:id="@+id/widget_fallback_title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="🐾 ITV 강아지"
+        android:textColor="#241E19"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/widget_fallback_subtitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:text="눌러서 오늘 상태 확인"
+        android:textColor="#5F6D63"
+        android:textSize="10.5sp" />
+</LinearLayout>

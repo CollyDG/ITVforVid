@@ -18,10 +18,15 @@ import com.example.itv.infrastructure.auth.LocalSessionStore
 import com.example.itv.infrastructure.auth.NaverAuthClient
 import com.example.itv.infrastructure.auth.SocialCustomTokenClient
 import com.example.itv.infrastructure.coaching.UserCoachingSettingsStore
+import com.example.itv.infrastructure.coaching.WalkPostcardStore
 import com.example.itv.infrastructure.coaching.WeeklyMailboxStore
 import com.example.itv.infrastructure.equip.UserEquipStore
+import com.example.itv.infrastructure.customization.AppCustomizationStore
 import com.example.itv.infrastructure.goals.RoomGoalStore
+import com.example.itv.infrastructure.guide.AppGuideTutorialPrefs
 import com.example.itv.infrastructure.reward.CalendarRewardStore
+import com.example.itv.infrastructure.reward.LevelRewardStore
+import com.example.itv.infrastructure.reward.StampInkStyleStore
 import com.example.itv.infrastructure.reward.UserRewardStore
 import com.example.itv.composition.queryNightReport
 import com.example.itv.composition.queryUsageReport
@@ -31,6 +36,7 @@ import com.example.itv.infrastructure.storage.DailyArchiveRecord
 import com.example.itv.infrastructure.storage.MonthlyUsageArchiveStore
 import com.example.itv.infrastructure.storage.shortform.ShortformDailyStore
 import com.example.itv.infrastructure.storage.shortform.ShortformPersonalStatsStore
+import com.example.itv.infrastructure.theme.SeasonThemeMode
 import com.example.itv.infrastructure.theme.UserThemeStore
 import com.example.itv.presentation.usage.DailyStampPrefs
 import com.google.android.gms.tasks.Task
@@ -848,10 +854,71 @@ object CloudSyncRepository {
             obj.put("weeklyMailbox", mailboxMeta)
         }
 
+        // Embed walk postcards & cumulative rest counters (metadata only; body text regenerates deterministically)
+        val walkPostcardsJson = runCatching { WalkPostcardStore.exportCloudJson(appCtx) }.getOrNull()
+        if (walkPostcardsJson != null) {
+            obj.put("walkPostcards", walkPostcardsJson)
+        }
+
+        // Embed level customization (equipped title level & profile frame)
+        val levelCustomization = runCatching { LevelRewardStore.getCustomization(appCtx) }.getOrNull()
+        if (levelCustomization != null &&
+            (levelCustomization.selectedTitleLevel != null || levelCustomization.selectedFrameId != null)
+        ) {
+            obj.put(
+                "levelCustomization",
+                JSONObject().apply {
+                    levelCustomization.selectedTitleLevel?.let { put("selectedTitleLevel", it) }
+                    levelCustomization.selectedFrameId?.let { put("selectedFrameId", it) }
+                }
+            )
+        }
+
+        // Embed recent 14-day mission counts so the daily 3-mission cap survives reinstall/device switch
+        val dailyMissionCounts = runCatching { UserRewardStore.exportDailyMissionCounts(appCtx) }.getOrNull()
+        if (!dailyMissionCounts.isNullOrEmpty()) {
+            val dailyMissionObj = JSONObject()
+            dailyMissionCounts.forEach { (dateStr, cnt) ->
+                if (cnt > 0) dailyMissionObj.put(dateStr, cnt)
+            }
+            if (dailyMissionObj.length() > 0) {
+                obj.put("dailyMissionCounts", dailyMissionObj)
+            }
+        }
+
+        // Embed streak-unlocked stamp ink style selection & unlocked IDs
+        val calendarRewardSnap = runCatching { CalendarRewardStore.getSnapshot(appCtx) }.getOrNull()
+        val highestStreak = calendarRewardSnap?.bestStreak ?: 0
+        val inkStyleSnap = runCatching { StampInkStyleStore.getState(appCtx, highestStreak) }.getOrNull()
+        if (inkStyleSnap != null) {
+            obj.put(
+                "stampInkStyle",
+                JSONObject().apply {
+                    put("selectedStyleId", inkStyleSnap.selectedStyle.id)
+                    put("unlockedStyleIds", JSONArray(inkStyleSnap.unlockedStyleIds.sorted()))
+                }
+            )
+        }
+
+        // Embed lightweight UI preferences (season theme mode & first-launch guide seen state)
+        runCatching {
+            obj.put(
+                "uiPreferences",
+                JSONObject().apply {
+                    put("seasonMode", UserThemeStore.getSeasonMode(appCtx).name)
+                    put("appGuideSeen", AppGuideTutorialPrefs.hasSeen(appCtx))
+                }
+            )
+        }
+
+        // Embed app customization shop state (owned bubble/calendar/season items, equipped choices, 7-day trial)
+        runCatching {
+            obj.put("appCustomization", AppCustomizationStore.exportCloudJson(appCtx))
+        }
+
         // Embed streak shields, best streak, protected dates & monthly claimed chests inside goalsJson
         // (stays cleanly inside the existing 16KB goalsJson budget validated by firestore.rules).
         val cutoffMonthStr = cutoffDateStr.take(7)
-        val calendarRewardSnap = runCatching { CalendarRewardStore.getSnapshot(appCtx) }.getOrNull()
         if (calendarRewardSnap != null) {
             obj.put(
                 "calendarReward",
@@ -960,6 +1027,98 @@ object CloudSyncRepository {
                     remote = parsed,
                     mergeWithLocal = mergeWithLocal
                 )
+            }
+            obj.optJSONObject("walkPostcards")?.let { wpObj ->
+                runCatching {
+                    WalkPostcardStore.restoreFromCloudJson(
+                        context = appCtx,
+                        obj = wpObj,
+                        mergeWithLocal = mergeWithLocal
+                    )
+                }
+            }
+            obj.optJSONObject("levelCustomization")?.let { lcObj ->
+                val titleLvl = if (lcObj.has("selectedTitleLevel") && !lcObj.isNull("selectedTitleLevel")) {
+                    lcObj.optInt("selectedTitleLevel", -1).takeIf { it > 0 }
+                } else {
+                    null
+                }
+                val frameId = if (lcObj.has("selectedFrameId") && !lcObj.isNull("selectedFrameId")) {
+                    lcObj.optString("selectedFrameId", "").takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                runCatching {
+                    LevelRewardStore.restoreFromCloud(
+                        context = appCtx,
+                        selectedTitleLevel = titleLvl,
+                        selectedFrameId = frameId,
+                        mergeWithLocal = mergeWithLocal
+                    )
+                }
+            }
+            obj.optJSONObject("dailyMissionCounts")?.let { dmObj ->
+                val parsedCounts = mutableMapOf<String, Int>()
+                val keys = dmObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val cnt = dmObj.optInt(key, 0)
+                    if (cnt > 0) parsedCounts[key] = cnt
+                }
+                runCatching {
+                    UserRewardStore.restoreDailyMissionCounts(
+                        context = appCtx,
+                        remoteCounts = parsedCounts,
+                        mergeWithLocal = mergeWithLocal
+                    )
+                }
+            }
+            obj.optJSONObject("stampInkStyle")?.let { inkObj ->
+                val selectedId = inkObj.optString("selectedStyleId", "").takeIf { it.isNotBlank() }
+                val unlocked = mutableSetOf<String>()
+                inkObj.optJSONArray("unlockedStyleIds")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i, "")
+                        if (id.isNotBlank()) unlocked.add(id)
+                    }
+                }
+                val highestStreak = runCatching { CalendarRewardStore.getSnapshot(appCtx).bestStreak }.getOrDefault(0)
+                runCatching {
+                    StampInkStyleStore.restoreFromCloud(
+                        context = appCtx,
+                        selectedStyleId = selectedId,
+                        unlockedStyleIds = unlocked,
+                        highestStreak = highestStreak,
+                        mergeWithLocal = mergeWithLocal
+                    )
+                }
+            }
+            obj.optJSONObject("uiPreferences")?.let { uiObj ->
+                val seasonStr = uiObj.optString("seasonMode", "")
+                if (seasonStr.isNotBlank()) {
+                    runCatching { SeasonThemeMode.valueOf(seasonStr) }.getOrNull()?.let { mode ->
+                        UserThemeStore.setSeasonMode(appCtx, mode)
+                    }
+                }
+                if (uiObj.has("appGuideSeen")) {
+                    val seen = uiObj.optBoolean("appGuideSeen", false)
+                    runCatching {
+                        AppGuideTutorialPrefs.restoreFromCloud(
+                            context = appCtx,
+                            seen = seen,
+                            mergeWithLocal = mergeWithLocal
+                        )
+                    }
+                }
+            }
+            obj.optJSONObject("appCustomization")?.let { customObj ->
+                runCatching {
+                    AppCustomizationStore.restoreFromCloudJson(
+                        context = appCtx,
+                        obj = customObj,
+                        mergeWithLocal = mergeWithLocal
+                    )
+                }
             }
         }
     }

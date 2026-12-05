@@ -78,7 +78,11 @@ internal data class DailyHealthContext(
     val baselinePhoneSessionMs: Long? = null,
 
     // 4. Day type rhythm context
-    val isRestDay: Boolean = false
+    val isRestDay: Boolean = false,
+
+    // 5. Intervention dismiss penalty beyond daily free quota
+    val dismissPenaltyPoints: Int = 0,
+    val penalizedDismissCount: Int = 0
 )
 
 internal data class DailyHealthAssessment(
@@ -92,7 +96,9 @@ internal data class DailyHealthAssessment(
     val axes: List<HealthAxisScore>,
     val isPartialData: Boolean,
     val evaluatedAxesCount: Int,
-    val totalAxesCount: Int
+    val totalAxesCount: Int,
+    val dismissPenaltyPoints: Int = 0,
+    val penalizedDismissCount: Int = 0
 )
 
 /**
@@ -362,15 +368,15 @@ internal object DailyHealthEvaluator {
                     val effMax = maxSesMin ?: avgSesMin ?: 0.0
                     val effAvg = avgSesMin ?: maxSesMin ?: 0.0
                     when {
-                        effAvg <= 8.0 * restAllowance && effMax <= 14.0 * restAllowance -> {
+                        effAvg <= 12.0 * restAllowance && effMax <= 18.0 * restAllowance -> {
                             shortformScore += 10
                             praises += "숏폼을 평균 ${effAvg.roundToInt().coerceAtLeast(1)}분 만에 깔끔하게 끊어냈어요"
                             summaryParts += "평균 ${effAvg.roundToInt().coerceAtLeast(1)}분 탈출"
                         }
-                        effAvg <= 13.0 * restAllowance && effMax <= 22.0 * restAllowance -> {
+                        effAvg <= 17.0 * restAllowance && effMax <= 24.0 * restAllowance -> {
                             summaryParts += "평균 ${effAvg.roundToInt().coerceAtLeast(1)}분"
                         }
-                        effMax >= 38.0 * restAllowance || effAvg >= 22.0 * restAllowance -> {
+                        effMax >= 38.0 * restAllowance || effAvg >= 25.0 * restAllowance -> {
                             shortformScore -= 26
                             severeTriggers++
                             cautions += "숏폼 최장 ${effMax.roundToInt()}분 연속 몰입 발생"
@@ -442,13 +448,18 @@ internal object DailyHealthEvaluator {
         // Axis 3: 휴대폰 세션 건강도 (Base Weight: 20)
         // Neutral baseline 82
         // =========================================================================
-        val hasSessionAxis = ctx.totalPhoneMs > 0L
+        val effectiveTotalPhoneMs = if (ctx.hasShortformTracking && ctx.totalPhoneMs > 0L) {
+            maxOf(ctx.totalPhoneMs, ctx.shortformTotalMs)
+        } else {
+            ctx.totalPhoneMs
+        }
+        val hasSessionAxis = effectiveTotalPhoneMs > 0L
         var sessionScore = 82
         var sessionSummary = "사용 기록 없음"
 
         if (hasSessionAxis) {
             val summaryParts = mutableListOf<String>()
-            val phoneMin = ctx.totalPhoneMs / 60_000.0
+            val phoneMin = effectiveTotalPhoneMs / 60_000.0
 
             // 3-A. Continuous phone session health (excluding <2m quick checks)
             val phoneAvgMin = ctx.phoneAvgSessionMs?.let { it / 60_000.0 }
@@ -478,8 +489,8 @@ internal object DailyHealthEvaluator {
             }
 
             // 3-B. Shortform share of total phone usage
-            val sfRatio = ctx.phoneShortformRatio ?: if (ctx.hasShortformTracking) {
-                (ctx.shortformTotalMs.toDouble() / ctx.totalPhoneMs.toDouble()).coerceIn(0.0, 1.0)
+            val sfRatio = ctx.phoneShortformRatio?.coerceIn(0.0, 1.0) ?: if (ctx.hasShortformTracking) {
+                (ctx.shortformTotalMs.toDouble() / effectiveTotalPhoneMs.toDouble()).coerceIn(0.0, 1.0)
             } else null
 
             if (sfRatio != null) {
@@ -545,12 +556,12 @@ internal object DailyHealthEvaluator {
         // 개인 기준선이 없을 때는 점수에 적용하지 않고(available = false) 나머지 축으로 가중치 자동 재분배
         // =========================================================================
         val rhythmBasePhoneMin = ctx.baselinePhoneDailyMs?.takeIf { it >= 30 * 60_000L }?.let { it / 60_000.0 }
-        val hasRhythmAxis = ctx.totalPhoneMs > 0L && rhythmBasePhoneMin != null
+        val hasRhythmAxis = effectiveTotalPhoneMs > 0L && rhythmBasePhoneMin != null
         var rhythmScore = 80
         var rhythmSummary = "개인 기준선 없음 (가중치 자동 보정)"
 
         if (hasRhythmAxis) {
-            val phoneMin = ctx.totalPhoneMs / 60_000.0
+            val phoneMin = effectiveTotalPhoneMs / 60_000.0
             val ratio = phoneMin / (rhythmBasePhoneMin * restAllowance)
             rhythmScore = when {
                 ratio <= 0.90 -> 92
@@ -607,7 +618,17 @@ internal object DailyHealthEvaluator {
             )
         }
 
-        val finalScore = weightedScoreSum.roundToInt().coerceIn(0, 100)
+        val rawScore = weightedScoreSum.roundToInt().coerceIn(0, 100)
+        val appliedDismissPenalty = ctx.dismissPenaltyPoints.coerceIn(0, 100)
+        val appliedPenalizedDismissCount = ctx.penalizedDismissCount.coerceAtLeast(0)
+        val finalScore = (rawScore - appliedDismissPenalty).coerceIn(0, 100)
+        if (appliedDismissPenalty > 0) {
+            cautions += if (appliedPenalizedDismissCount > 0) {
+                "무료 닫기 초과 ${appliedPenalizedDismissCount}회로 오늘 건강 점수가 ${appliedDismissPenalty}점 감점됐어요"
+            } else {
+                "개입 닫기 초과로 오늘 건강 점수가 ${appliedDismissPenalty}점 감점됐어요"
+            }
+        }
         val evaluatedCount = rawAxes.count { it.available }
         val isPartialData = evaluatedCount < rawAxes.size
 
@@ -663,7 +684,9 @@ internal object DailyHealthEvaluator {
             axes = normalizedAxes,
             isPartialData = isPartialData,
             evaluatedAxesCount = evaluatedCount,
-            totalAxesCount = rawAxes.size
+            totalAxesCount = rawAxes.size,
+            dismissPenaltyPoints = appliedDismissPenalty,
+            penalizedDismissCount = appliedPenalizedDismissCount
         )
     }
 

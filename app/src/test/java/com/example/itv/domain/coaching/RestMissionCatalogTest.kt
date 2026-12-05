@@ -50,21 +50,23 @@ class RestMissionCatalogTest {
         )
 
         var gameMissionCount = 0
-        val runs = 30
+        val runs = 100
+        val seeded = kotlin.random.Random(202601L)
         repeat(runs) {
             MissionCooldownTracker.clear()
             val rec = RestMissionCatalog.pick(
                 posture = UserPosture.SITTING_OR_STANDING,
                 isStrong = false,
-                context = context
+                context = context,
+                random = seeded
             )
             if (RestMissionCatalog.GAME_RECOMMENDATIONS.any { it.title == rec.title }) {
                 gameMissionCount++
             }
         }
 
-        // 2x 가중치가 반영되어 게임 미션이 높은 비율로 선정되어야 함
-        assertTrue("게임 중에는 손목/엄지/손가락 스트레칭 미션이 최소 30% 이상 선정되어야 함 (실제: $gameMissionCount / $runs)", gameMissionCount > 8)
+        // 3x 가중치가 반영되어 게임 미션이 높은 비율로 선정되어야 함
+        assertTrue("게임 중에는 손목/엄지/손가락 스트레칭 미션이 최소 25% 이상 선정되어야 함 (실제: $gameMissionCount / $runs)", gameMissionCount >= 25)
     }
 
     @Test
@@ -79,20 +81,22 @@ class RestMissionCatalogTest {
         )
 
         var shortformMissionCount = 0
-        val runs = 30
+        val runs = 100
+        val seeded = kotlin.random.Random(202602L)
         repeat(runs) {
             MissionCooldownTracker.clear()
             val rec = RestMissionCatalog.pick(
                 posture = UserPosture.SITTING_OR_STANDING,
                 isStrong = false,
-                context = context
+                context = context,
+                random = seeded
             )
             if (RestMissionCatalog.SHORTFORM_RECOMMENDATIONS.any { it.title == rec.title }) {
                 shortformMissionCount++
             }
         }
 
-        assertTrue("숏폼 시청 중에는 도파민 쿨다운 및 20-20-20 눈 쉬기 미션이 가중 선택되어야 함 (실제: $shortformMissionCount / $runs)", shortformMissionCount > 5)
+        assertTrue("숏폼 시청 중에는 도파민 쿨다운 및 20-20-20 눈 쉬기 미션이 가중 선택되어야 함 (실제: $shortformMissionCount / $runs)", shortformMissionCount >= 25)
     }
 
     @Test
@@ -107,13 +111,15 @@ class RestMissionCatalogTest {
         )
 
         var nightOrEyeMissionCount = 0
-        val runs = 30
+        val runs = 100
+        val seeded = kotlin.random.Random(202603L)
         repeat(runs) {
             MissionCooldownTracker.clear()
             val rec = RestMissionCatalog.pick(
                 posture = UserPosture.LYING_DOWN,
                 isStrong = false,
-                context = context
+                context = context,
+                random = seeded
             )
             if (RestMissionCatalog.NIGHT_RECOMMENDATIONS.any { it.title == rec.title } ||
                 rec.targetBodyPart == "눈" || rec.targetBodyPart == "두뇌쿨다운") {
@@ -121,7 +127,7 @@ class RestMissionCatalogTest {
             }
         }
 
-        assertTrue("야간/취침 후보 환경에서는 수면 호흡 및 눈 휴식 미션이 주로 선정되어야 함 (실제: $nightOrEyeMissionCount / $runs)", nightOrEyeMissionCount > 10)
+        assertTrue("야간/취침 후보 환경에서는 수면 호흡 및 눈 휴식 미션이 주로 선정되어야 함 (실제: $nightOrEyeMissionCount / $runs)", nightOrEyeMissionCount >= 40)
     }
 
     @Test

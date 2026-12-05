@@ -19,14 +19,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -53,6 +56,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.itv.domain.coaching.MailboxNotice
 import com.example.itv.domain.coaching.MailboxNoticeCategory
 import com.example.itv.domain.coaching.MailboxTab
+import com.example.itv.domain.coaching.PersonalMailboxSubTab
+import com.example.itv.domain.coaching.WalkPostcardEntry
 import com.example.itv.domain.coaching.WeeklyCoachLetter
 import com.example.itv.domain.coaching.WeeklyCoachReportGenerator
 import com.example.itv.domain.support.SupportTab
@@ -74,6 +79,7 @@ private enum class MailboxStage {
     INBOX,
     UNSEALING,
     READING,
+    READING_POSTCARD,
 }
 
 /**
@@ -91,7 +97,12 @@ private enum class MailboxStage {
 internal fun WeeklyMailboxDialog(
     letters: List<WeeklyCoachLetter>,
     notices: List<MailboxNotice> = emptyList(),
+    walkPostcards: List<WalkPostcardEntry> = emptyList(),
+    totalWalkCount: Int = walkPostcards.size,
+    totalRestSecondsForWalk: Long = walkPostcards.maxOfOrNull { it.cumulativeTotalRestSeconds } ?: 0L,
+    initialPersonalSubTab: PersonalMailboxSubTab = PersonalMailboxSubTab.COACH_LETTER,
     onMarkAsRead: (String) -> Unit,
+    onMarkPostcardAsRead: (String) -> Unit = {},
     onMarkNoticeAsRead: (String) -> Unit = {},
     onNoticeAction: (MailboxNotice) -> Unit = {},
     onOpenSupportCenter: (SupportTab) -> Unit = {},
@@ -99,12 +110,17 @@ internal fun WeeklyMailboxDialog(
 ) {
     var stage by remember { mutableStateOf(MailboxStage.INBOX) }
     var selectedTab by remember { mutableStateOf(MailboxTab.PERSONAL) }
+    var selectedPersonalSubTab by remember(initialPersonalSubTab) { mutableStateOf(initialPersonalSubTab) }
     var activeLetterId by remember { mutableStateOf<String?>(null) }
+    var activePostcardId by remember { mutableStateOf<String?>(null) }
     var arrivedFromUnseal by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
 
     val activeLetter = remember(activeLetterId, letters) {
         activeLetterId?.let { id -> letters.firstOrNull { it.id == id } }
+    }
+    val activePostcard = remember(activePostcardId, walkPostcards) {
+        activePostcardId?.let { id -> walkPostcards.firstOrNull { it.id == id } }
     }
 
     Dialog(
@@ -114,6 +130,7 @@ internal fun WeeklyMailboxDialog(
                 stage != MailboxStage.INBOX -> {
                     stage = MailboxStage.INBOX
                     activeLetterId = null
+                    activePostcardId = null
                 }
                 else -> onDismiss()
             }
@@ -126,6 +143,7 @@ internal fun WeeklyMailboxDialog(
                 else -> {
                     stage = MailboxStage.INBOX
                     activeLetterId = null
+                    activePostcardId = null
                 }
             }
         }
@@ -152,7 +170,12 @@ internal fun WeeklyMailboxDialog(
                         MailboxInboxListView(
                             selectedTab = selectedTab,
                             onSelectTab = { selectedTab = it },
+                            selectedPersonalSubTab = selectedPersonalSubTab,
+                            onSelectPersonalSubTab = { selectedPersonalSubTab = it },
                             letters = letters,
+                            walkPostcards = walkPostcards,
+                            totalWalkCount = totalWalkCount,
+                            totalRestSecondsForWalk = totalRestSecondsForWalk,
                             notices = notices,
                             onOpenLetter = { letter ->
                                 activeLetterId = letter.id
@@ -165,6 +188,13 @@ internal fun WeeklyMailboxDialog(
                                     arrivedFromUnseal = true
                                     stage = MailboxStage.UNSEALING
                                 }
+                            },
+                            onOpenPostcard = { postcard ->
+                                activePostcardId = postcard.id
+                                if (!postcard.isRead) {
+                                    onMarkPostcardAsRead(postcard.id)
+                                }
+                                stage = MailboxStage.READING_POSTCARD
                             },
                             onMarkNoticeAsRead = onMarkNoticeAsRead,
                             onNoticeAction = onNoticeAction,
@@ -204,6 +234,22 @@ internal fun WeeklyMailboxDialog(
                                 onBack = {
                                     stage = MailboxStage.INBOX
                                     activeLetterId = null
+                                },
+                                onDismiss = onDismiss,
+                            )
+                        }
+                    }
+
+                    MailboxStage.READING_POSTCARD -> {
+                        val target = activePostcard
+                        if (target == null) {
+                            stage = MailboxStage.INBOX
+                        } else {
+                            WalkPostcardReaderView(
+                                postcard = target,
+                                onBack = {
+                                    stage = MailboxStage.INBOX
+                                    activePostcardId = null
                                 },
                                 onDismiss = onDismiss,
                             )
@@ -330,9 +376,15 @@ private fun EnvelopeUnsealStageView(
 private fun MailboxInboxListView(
     selectedTab: MailboxTab,
     onSelectTab: (MailboxTab) -> Unit,
+    selectedPersonalSubTab: PersonalMailboxSubTab,
+    onSelectPersonalSubTab: (PersonalMailboxSubTab) -> Unit,
     letters: List<WeeklyCoachLetter>,
+    walkPostcards: List<WalkPostcardEntry>,
+    totalWalkCount: Int,
+    totalRestSecondsForWalk: Long,
     notices: List<MailboxNotice>,
     onOpenLetter: (WeeklyCoachLetter) -> Unit,
+    onOpenPostcard: (WalkPostcardEntry) -> Unit,
     onMarkNoticeAsRead: (String) -> Unit,
     onNoticeAction: (MailboxNotice) -> Unit,
     onOpenSupportCenter: (SupportTab) -> Unit,
@@ -340,7 +392,9 @@ private fun MailboxInboxListView(
     onDismiss: () -> Unit,
 ) {
     val isDark = LocalDarkTheme.current
-    val personalUnreadCount = remember(letters) { letters.count { !it.isRead } }
+    val coachLetterUnreadCount = remember(letters) { letters.count { !it.isRead } }
+    val walkPostcardUnreadCount = remember(walkPostcards) { walkPostcards.count { !it.isRead } }
+    val personalUnreadCount = coachLetterUnreadCount + walkPostcardUnreadCount
     val noticeUnreadCount = remember(notices) { notices.count { !it.isRead } }
     val totalUnreadCount = personalUnreadCount + noticeUnreadCount
     val sortedNotices = remember(notices) {
@@ -354,7 +408,7 @@ private fun MailboxInboxListView(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Header row: left mailbox title + right `?` help & `✕` close buttons (never squished)
         Row(
@@ -396,9 +450,11 @@ private fun MailboxInboxListView(
                         }
                     }
                     Text(
-                        text = when (selectedTab) {
-                            MailboxTab.PERSONAL -> "매주 월요일 도착하는 주간 편지"
-                            MailboxTab.NOTICE -> "업데이트 · 이벤트 · 설문 · 안내"
+                        text = when {
+                            selectedTab == MailboxTab.NOTICE -> "업데이트 · 이벤트 · 설문 · 안내"
+                            selectedPersonalSubTab == PersonalMailboxSubTab.WALK_POSTCARD ->
+                                "산책 엽서 해금 시 누적 휴식 일지 · 위로 엽서"
+                            else -> "매주 월요일 도착하는 주간 코치 편지"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -420,38 +476,64 @@ private fun MailboxInboxListView(
             onSelectTab = onSelectTab,
         )
 
+        // Personal tab inner 2-tab sub-switcher: 코치 편지 / 산책 일지 · 엽서
+        if (selectedTab == MailboxTab.PERSONAL) {
+            PersonalMailboxSubTabBar(
+                selectedSubTab = selectedPersonalSubTab,
+                coachUnreadCount = coachLetterUnreadCount,
+                walkUnreadCount = walkPostcardUnreadCount,
+                isDark = isDark,
+                onSelectSubTab = onSelectPersonalSubTab,
+            )
+        }
+
         HorizontalDivider(color = ItvInkBorder.copy(alpha = 0.18f))
 
         when (selectedTab) {
             MailboxTab.PERSONAL -> {
-                if (letters.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        EmptyMailboxState()
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(top = 2.dp, bottom = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(
-                            items = letters,
-                            key = { it.id },
-                            contentType = { "envelope_card" },
-                        ) { letter ->
-                            MailboxEnvelopeCard(
-                                letter = letter,
-                                isDark = isDark,
-                                onClick = { onOpenLetter(letter) },
-                            )
+                when (selectedPersonalSubTab) {
+                    PersonalMailboxSubTab.COACH_LETTER -> {
+                        if (letters.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                EmptyMailboxState()
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentPadding = PaddingValues(top = 2.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(
+                                    items = letters,
+                                    key = { it.id },
+                                    contentType = { "envelope_card" },
+                                ) { letter ->
+                                    MailboxEnvelopeCard(
+                                        letter = letter,
+                                        isDark = isDark,
+                                        onClick = { onOpenLetter(letter) },
+                                    )
+                                }
+                            }
                         }
+                    }
+
+                    PersonalMailboxSubTab.WALK_POSTCARD -> {
+                        WalkPostcardInboxSection(
+                            postcards = walkPostcards,
+                            totalWalkCount = totalWalkCount,
+                            totalRestSeconds = totalRestSecondsForWalk,
+                            isDark = isDark,
+                            onOpenPostcard = onOpenPostcard,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -605,6 +687,77 @@ private fun MailboxTabBar(
                             color = Color.White,
                             fontSize = 10.sp,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonalMailboxSubTabBar(
+    selectedSubTab: PersonalMailboxSubTab,
+    coachUnreadCount: Int,
+    walkUnreadCount: Int,
+    isDark: Boolean,
+    onSelectSubTab: (PersonalMailboxSubTab) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PersonalMailboxSubTab.entries.forEach { subTab ->
+            val selected = subTab == selectedSubTab
+            val unread = when (subTab) {
+                PersonalMailboxSubTab.COACH_LETTER -> coachUnreadCount
+                PersonalMailboxSubTab.WALK_POSTCARD -> walkUnreadCount
+            }
+            Surface(
+                onClick = { onSelectSubTab(subTab) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                color = if (selected) {
+                    ItvGreen.copy(alpha = if (isDark) 0.24f else 0.13f)
+                } else {
+                    ItvCardSurface.copy(alpha = if (isDark) 0.65f else 0.78f)
+                },
+                border = BorderStroke(
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) ItvGreen else ItvInkBorder.copy(alpha = 0.25f),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(text = subTab.emoji, fontSize = 12.sp)
+                    Text(
+                        text = " ${subTab.label}",
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (unread > 0) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFFC8433A))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (unread > 99) "99+" else unread.toString(),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -1452,7 +1605,9 @@ private fun WeeklyMailboxHelpDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ItvTactileCard(
-            modifier = Modifier.fillMaxWidth(0.88f),
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .heightIn(max = 620.dp),
             shape = RoundedCornerShape(24.dp),
             containerColor = sheetBg,
             borderColor = ItvInkBorder,
@@ -1475,7 +1630,7 @@ private fun WeeklyMailboxHelpDialog(
                     Text(
                         text = "우편함 안내",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     DialogCloseButton(onClick = onDismiss)
@@ -1483,26 +1638,39 @@ private fun WeeklyMailboxHelpDialog(
 
                 HorizontalDivider(color = ItvInkBorder.copy(alpha = 0.2f))
 
-                HelpInfoBullet(
-                    emoji = "📬",
-                    title = "개인 탭 · 매주 월요일 주간 편지",
-                    body = "매주 월요일이 시작되면 방금 지난 한 주(월~일)의 기록을 모아 점수 대신 나아진 점과 나만의 생활 패턴을 편지로 전해드려요. 최근 6개월치까지 보관돼요.",
-                )
-                HelpInfoBullet(
-                    emoji = "🔔",
-                    title = "방해하지 않는 배려형 도착 알림",
-                    body = "새 주간 편지가 도착해도 메신저·금융·통화·글 작성 중이거나 새벽 시간대에는 울리지 않고, 개입 가능한 여유로운 순간에만 알림으로 알려드려요.",
-                )
-                HelpInfoBullet(
-                    emoji = "📢",
-                    title = "공지 탭 · 업데이트와 소통 소식",
-                    body = "앱 업데이트 공지, 이벤트, 설문조사 보상 안내, 고객센터 답변 등 운영팀의 소식을 개인 편지와 분리해 깔끔하게 확인할 수 있어요.",
-                )
-                HelpInfoBullet(
-                    emoji = "🐾",
-                    title = "봉투 상태와 편지 읽기",
-                    body = "강아지 발자국 실링으로 닫혀 있는 새 편지를 누르면 실링이 열리며 편지가 꺼내져요. 한 번 확인한 편지는 열려 있는 상태로 남아 언제든 바로 다시 읽을 수 있어요.",
-                )
+                // 항목별 독립 카드로 구분된 우편함 설명 목록
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    HelpInfoSectionCard(
+                        emoji = "📬",
+                        title = "개인 탭 · 코치 편지",
+                        body = "매주 월요일이 시작되면 지난 한 주(월~일)의 기록을 모아 점수 대신 나아진 점과 생활 패턴을 편지로 전해드려요. 최근 6개월치까지 보관돼요.",
+                        isDark = isDark,
+                    )
+                    HelpInfoSectionCard(
+                        emoji = "🐾",
+                        title = "개인 탭 · 산책 일지 & 위로 엽서",
+                        body = "휴식을 완료할 때마다 강아지가 산책을 다녀와 실제 쉬었던 시간들을 합산해 따뜻한 위로와 힐링 엽서를 넣어둬요. 누적 휴식 횟수(10·25·50·100회)가 쌓일수록 새로운 산책 코스 풍경이 열려요.",
+                        isDark = isDark,
+                    )
+                    HelpInfoSectionCard(
+                        emoji = "📢",
+                        title = "공지 탭 · 업데이트와 소통 소식",
+                        body = "앱 업데이트 공지, 이벤트, 설문조사 보상 안내, 고객센터 답변 등 운영팀의 소식을 개인 편지와 분리해 깔끔하게 확인할 수 있어요.",
+                        isDark = isDark,
+                    )
+                    HelpInfoSectionCard(
+                        emoji = "🔔",
+                        title = "방해하지 않는 배려형 도착 알림",
+                        body = "새 주간 편지가 도착해도 메신저·금융·통화·글 작성 중이거나 새벽 시간대에는 울리지 않고, 개입 가능한 여유로운 순간에만 알림으로 알려드려요.",
+                        isDark = isDark,
+                    )
+                }
 
                 ItvTactileButton(
                     onClick = onDismiss,
@@ -1513,13 +1681,20 @@ private fun WeeklyMailboxHelpDialog(
                     borderColor = ItvInkBorder,
                     shadowColor = ItvInkShadow,
                 ) {
-                    Text(
-                        text = "확인했어요",
-                        modifier = Modifier.padding(vertical = 10.dp),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "확인했어요",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
@@ -1527,33 +1702,52 @@ private fun WeeklyMailboxHelpDialog(
 }
 
 @Composable
-private fun HelpInfoBullet(
+private fun HelpInfoSectionCard(
     emoji: String,
     title: String,
     body: String,
+    isDark: Boolean,
 ) {
-    Row(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDark) Color(0xFF1C2922) else ItvInsetSurface,
+        border = BorderStroke(1.1.dp, ItvInkBorder.copy(alpha = if (isDark) 0.34f else 0.22f)),
     ) {
-        Text(text = emoji, fontSize = 18.sp)
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 18.sp,
-            )
+            Surface(
+                modifier = Modifier.size(32.dp),
+                shape = CircleShape,
+                color = if (isDark) Color(0xFF25372D) else Color.White,
+                border = BorderStroke(1.dp, ItvInkBorder.copy(alpha = 0.20f)),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(text = emoji, fontSize = 15.sp)
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 18.sp,
+                )
+            }
         }
     }
 }

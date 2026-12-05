@@ -4,10 +4,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,9 +64,20 @@ class SeasonalAnimationController {
     var scrollPaused by mutableStateOf(false)
     var overlayPaused by mutableStateOf(false)
     var interactionPaused by mutableStateOf(false)
-    val isPaused: Boolean get() = scrollPaused || overlayPaused || interactionPaused
+    private var activeModalCount by mutableIntStateOf(0)
+    val isPaused: Boolean get() = scrollPaused || overlayPaused || interactionPaused || activeModalCount > 0
     internal val clockMs = mutableLongStateOf(0L)
     internal val interactionHoldUntilMs = mutableLongStateOf(0L)
+
+    fun acquireModalPause() {
+        activeModalCount++
+    }
+
+    fun releaseModalPause() {
+        if (activeModalCount > 0) {
+            activeModalCount--
+        }
+    }
 
     fun onPointerActive() {
         interactionPaused = true
@@ -89,15 +102,33 @@ class SeasonalAnimationController {
 val LocalSeasonalAnimationController = compositionLocalOf<SeasonalAnimationController?> { null }
 
 /**
+ * 하위 다이얼로그·모달 창이 열려 있는 동안 계절 배경·전경 파티클 애니메이션을 0fps로 일시정지합니다.
+ * 별도 Android Dialog 윈도우 뒤에서 메인 액티비티의 60fps 풀스크린 파티클이 계속 그려져
+ * SurfaceFlinger·RenderThread·GPU 경합으로 스와이프/스크롤 렉이 발생하는 것을 방지하며,
+ * 중첩 다이얼로그에서도 안전하도록 참조 카운팅(`activeModalCount`)으로 동작합니다.
+ */
+@Composable
+fun PauseSeasonalMotionWhileActive(active: Boolean = true) {
+    val controller = LocalSeasonalAnimationController.current
+    if (!active || controller == null) return
+    DisposableEffect(controller) {
+        controller.acquireModalPause()
+        onDispose {
+            controller.releaseModalPause()
+        }
+    }
+}
+
+/**
  * [SeasonalAnimationController.clockMs]를 구동하는 단일 공유 시계 드라이버.
- * - 기본 8fps(`125ms`) + `withFrameNanos` Vsync 정렬 갱신으로 대기 중 RenderThread 부하와 Missed Vsync를 최소화합니다.
- * - 터치 해제 후 쿨다운 만료 시 자동으로 [SeasonalAnimationController.interactionPaused]를 해제합니다.
+ * - 기본 60fps(`16ms`) + `withFrameNanos` Vsync 직접 동기화로 눈·꽃잎·낙엽이 부드럽게 내리며,
+ *   모달/드로어 오버레이 표시 중에는 0fps로 즉시 일시정지해 배터리를 절약합니다.
  */
 @Composable
 fun SeasonalClockDriver(
     controller: SeasonalAnimationController,
     active: Boolean,
-    frameIntervalMs: Long = 125L
+    frameIntervalMs: Long = 16L
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(controller, active) {
@@ -127,21 +158,25 @@ fun SeasonalClockDriver(
 
     LaunchedEffect(controller, lifecycleOwner, active, frameIntervalMs) {
         if (!active) return@LaunchedEffect
+        val minIntervalNanos = (frameIntervalMs - 2L).coerceAtLeast(0L) * 1_000_000L
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 if (controller.isPaused) {
                     snapshotFlow { controller.isPaused }.first { !it }
                 }
-                var lastWall = android.os.SystemClock.uptimeMillis()
+                var lastTickNanos = 0L
                 while (isActive && !controller.isPaused) {
-                    delay(frameIntervalMs)
-                    if (controller.isPaused) break
-                    withFrameNanos {
-                        if (!controller.isPaused) {
-                            val now = android.os.SystemClock.uptimeMillis()
-                            val dt = (now - lastWall).coerceIn(0L, 400L)
-                            lastWall = now
-                            controller.clockMs.longValue += dt
+                    withFrameNanos { frameNanos ->
+                        if (controller.isPaused) return@withFrameNanos
+                        if (lastTickNanos == 0L) {
+                            lastTickNanos = frameNanos
+                        } else {
+                            val elapsedNanos = frameNanos - lastTickNanos
+                            if (elapsedNanos >= minIntervalNanos) {
+                                val dtMs = (elapsedNanos / 1_000_000L).coerceIn(0L, 400L)
+                                lastTickNanos = frameNanos
+                                controller.clockMs.longValue += dtMs
+                            }
                         }
                     }
                 }
@@ -158,7 +193,7 @@ fun SeasonalClockDriver(
  */
 @Composable
 internal fun rememberThrottledSeasonalTimeMs(
-    frameIntervalMs: Long = 125L
+    frameIntervalMs: Long = 16L
 ): State<Long> {
     val controller = LocalSeasonalAnimationController.current
     if (controller != null) {
@@ -168,15 +203,21 @@ internal fun rememberThrottledSeasonalTimeMs(
     val timeMs = remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(lifecycleOwner, frameIntervalMs) {
+        val minIntervalNanos = (frameIntervalMs - 2L).coerceAtLeast(0L) * 1_000_000L
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var lastWall = android.os.SystemClock.uptimeMillis()
+            var lastTickNanos = 0L
             while (isActive) {
-                delay(frameIntervalMs)
-                withFrameNanos {
-                    val now = android.os.SystemClock.uptimeMillis()
-                    val dt = (now - lastWall).coerceIn(0L, 400L)
-                    lastWall = now
-                    timeMs.longValue += dt
+                withFrameNanos { frameNanos ->
+                    if (lastTickNanos == 0L) {
+                        lastTickNanos = frameNanos
+                    } else {
+                        val elapsedNanos = frameNanos - lastTickNanos
+                        if (elapsedNanos >= minIntervalNanos) {
+                            val dtMs = (elapsedNanos / 1_000_000L).coerceIn(0L, 400L)
+                            lastTickNanos = frameNanos
+                            timeMs.longValue += dtMs
+                        }
+                    }
                 }
             }
         }
@@ -271,14 +312,13 @@ private fun buildCachedPineTree(
 fun ItvSeasonalBackground(
     modifier: Modifier = Modifier,
     seasonMode: SeasonThemeMode = UserThemeStore.rememberSeasonMode(),
-    dotSpacing: Dp = 18.dp,
-    dotRadius: Dp = 1.25.dp,
+    @Suppress("UNUSED_PARAMETER") dotSpacing: Dp = 18.dp,
+    @Suppress("UNUSED_PARAMETER") dotRadius: Dp = 1.25.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val activeSeason = remember(seasonMode) { UserThemeStore.resolveActiveSeason(seasonMode) }
     val isDark = LocalDarkTheme.current
     val bgColor = MaterialTheme.colorScheme.background
-    val dotColor = ItvDotGridColor.copy(alpha = 0.72f)
     val inkColor = ItvInkBorder
 
     Box(
@@ -314,14 +354,7 @@ fun ItvSeasonalBackground(
                     null
                 }
 
-                // 2. Single-draw-call repeatable BitmapShader for Concept 1 dot grid
-                val dotBrush = buildDotGridBrush(
-                    stepPx = dotSpacing.toPx(),
-                    radiusPx = dotRadius.toPx(),
-                    dotColor = dotColor
-                )
-
-                // 3. Cached static winter scenery (garland cord, holly clusters, snowdrifts, mini pine trees)
+                // 2. Cached static winter scenery (garland cord, holly clusters, snowdrifts, mini pine trees)
                 val winterGarlandPath: Path?
                 val winterBackHill: Path?
                 val winterFrontHill: Path?
@@ -437,9 +470,6 @@ fun ItvSeasonalBackground(
                     if (topBrush != null) {
                         drawRect(brush = topBrush)
                     }
-                    if (dotBrush != null) {
-                        drawRect(brush = dotBrush)
-                    }
 
                     if (activeSeason == SeasonThemeMode.WINTER) {
                         winterGarlandPath?.let { drawPath(it, color = garlandColor, style = garlandStroke) }
@@ -529,9 +559,9 @@ private fun SeasonalAnimatedParticlesLayer(
     modifier: Modifier = Modifier
 ) {
     val particles = remember { buildParticles() }
-    val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 125L)
+    val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 16L)
 
-    // Dedicated hardware RenderNode isolates 8fps (0fps during touch/scroll) particle ticks from Scaffold/LazyColumn
+    // Dedicated hardware RenderNode isolates 60fps (0fps during modal overlays) particle ticks from Scaffold/LazyColumn
     Box(
         modifier = modifier
             .graphicsLayer()

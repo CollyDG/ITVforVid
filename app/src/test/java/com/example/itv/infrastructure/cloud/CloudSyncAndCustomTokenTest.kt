@@ -163,4 +163,114 @@ class CloudSyncAndCustomTokenTest {
         assertEquals(2, merged.recentDayTiers.size)
         assertEquals(d2, merged.lastAutoProtectedDate)
     }
+
+    @Test
+    fun walkPostcardMergeSnapshots_supportsFreshRestoreAndGuestMerge() {
+        val today = LocalDate.of(2026, 12, 5)
+        val d1 = today.minusDays(2)
+        val d2 = today.minusDays(1)
+        val oldDate = today.minusDays(30)
+
+        val cherryLocal = com.example.itv.domain.coaching.WalkPostcardGenerator.buildPostcard(
+            id = "walk_cherry_1",
+            courseTheme = com.example.itv.domain.coaching.WalkCourseTheme.NEIGHBORHOOD_CHERRY_PARK,
+            date = d1,
+            deliveredAtMs = 1_700_000_000_000L,
+            restDurationSeconds = 180L,
+            dailyTotalRestSeconds = 180L,
+            cumulativeTotalRestSeconds = 180L,
+            walkCountNumber = 1,
+            isRead = true
+        )
+        val cherryRemote = com.example.itv.domain.coaching.WalkPostcardGenerator.buildPostcard(
+            id = "walk_cherry_1_r",
+            courseTheme = com.example.itv.domain.coaching.WalkCourseTheme.NEIGHBORHOOD_CHERRY_PARK,
+            date = d1,
+            deliveredAtMs = 1_700_000_005_000L,
+            restDurationSeconds = 180L,
+            dailyTotalRestSeconds = 240L,
+            cumulativeTotalRestSeconds = 240L,
+            walkCountNumber = 1,
+            isRead = false
+        )
+        val hanRiverRemote = com.example.itv.domain.coaching.WalkPostcardGenerator.buildPostcard(
+            id = "walk_han_10",
+            courseTheme = com.example.itv.domain.coaching.WalkCourseTheme.HAN_RIVER_SUNSET,
+            date = d2,
+            deliveredAtMs = 1_700_100_000_000L,
+            restDurationSeconds = 300L,
+            dailyTotalRestSeconds = 3_600L,
+            cumulativeTotalRestSeconds = 3_600L,
+            walkCountNumber = 10,
+            isRead = false
+        )
+
+        val localSnap = com.example.itv.infrastructure.coaching.WalkPostcardStore.StoredSnapshot(
+            items = listOf(cherryLocal),
+            totalRestCount = 4,
+            totalRestSeconds = 900L,
+            dailyWalkCounts = mapOf(d1 to 2, oldDate to 3)
+        )
+        val remoteSnap = com.example.itv.infrastructure.coaching.WalkPostcardStore.StoredSnapshot(
+            items = listOf(cherryRemote, hanRiverRemote),
+            totalRestCount = 12,
+            totalRestSeconds = 4_200L,
+            dailyWalkCounts = mapOf(d1 to 1, d2 to 3, oldDate to 2)
+        )
+
+        // Fresh restore (mergeWithLocal = false) takes remote authoritatively and prunes expired daily counts
+        val fresh = com.example.itv.infrastructure.coaching.WalkPostcardStore.mergeSnapshots(
+            local = localSnap,
+            remote = remoteSnap,
+            mergeWithLocal = false,
+            today = today
+        )
+        assertEquals(12, fresh.totalRestCount)
+        assertEquals(4_200L, fresh.totalRestSeconds)
+        assertEquals(2, fresh.items.size)
+        assertFalse("Expired dailyWalkCounts must be pruned", fresh.dailyWalkCounts.containsKey(oldDate))
+        assertEquals(mapOf(d1 to 1, d2 to 3), fresh.dailyWalkCounts)
+
+        // Guest -> Social merge keeps max counters, union of themes, and preserves read=true
+        val merged = com.example.itv.infrastructure.coaching.WalkPostcardStore.mergeSnapshots(
+            local = localSnap,
+            remote = remoteSnap,
+            mergeWithLocal = true,
+            today = today
+        )
+        assertEquals(12, merged.totalRestCount)
+        assertEquals(4_200L, merged.totalRestSeconds)
+        assertEquals(2, merged.items.size)
+        val mergedCherry = merged.items.first {
+            it.courseTheme == com.example.itv.domain.coaching.WalkCourseTheme.NEIGHBORHOOD_CHERRY_PARK
+        }
+        assertTrue("isRead must stay true if either side read it", mergedCherry.isRead)
+        assertEquals(240L, mergedCherry.cumulativeTotalRestSeconds)
+        assertEquals(mapOf(d1 to 2, d2 to 3), merged.dailyWalkCounts)
+    }
+
+    @Test
+    fun userRewardDailyMissionCountsMerge_respectsRetentionAndMergeMode() {
+        val today = LocalDate.of(2026, 12, 5)
+        val d1 = today.minusDays(1)
+        val old = today.minusDays(20)
+        val local = mapOf(today to 2, d1 to 1, old to 3)
+        val remote = mapOf(today to 1, d1 to 3, old to 2)
+
+        val merged = com.example.itv.infrastructure.reward.UserRewardStore.mergeDailyMissionCounts(
+            local = local,
+            remote = remote,
+            mergeWithLocal = true,
+            today = today
+        )
+        assertEquals(mapOf(today to 2, d1 to 3), merged)
+
+        val fresh = com.example.itv.infrastructure.reward.UserRewardStore.mergeDailyMissionCounts(
+            local = local,
+            remote = remote,
+            mergeWithLocal = false,
+            today = today
+        )
+        assertEquals(mapOf(today to 1, d1 to 3), fresh)
+    }
 }

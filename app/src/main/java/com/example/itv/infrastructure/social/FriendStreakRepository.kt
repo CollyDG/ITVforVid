@@ -15,6 +15,7 @@ import com.example.itv.domain.social.FriendStreakPolicy
 import com.example.itv.domain.social.FriendshipRecord
 import com.example.itv.domain.social.PublicFriendProfile
 import com.example.itv.infrastructure.reward.CalendarRewardStore
+import com.example.itv.infrastructure.reward.LevelRewardStore
 import com.example.itv.infrastructure.reward.UserRewardStore
 import com.example.itv.presentation.coaching.CoachingMonitorService
 import com.example.itv.presentation.usage.DailyStampPrefs
@@ -137,6 +138,9 @@ internal object FriendStreakRepository {
         val charId = runCatching { DailyStampPrefs.getSelectedCharacter(appCtx).id }.getOrDefault("puppy")
         val displayName = resolveDisplayName(currentUser)
         val level = (reward?.currentLevel ?: 1).coerceIn(1, 999)
+        val levelPerks = runCatching { LevelRewardStore.getPerks(appCtx, level) }.getOrNull()
+        val equippedTitleLevel = levelPerks?.equippedTitleMilestone?.requiredLevel
+        val equippedFrameId = levelPerks?.equippedFrame?.id
         val sharingEnabled = FriendActivitySharePrefs.isEnabled(appCtx)
         val knockReceiveEnabled = FriendActivitySharePrefs.isKnockReceiveEnabled(appCtx)
 
@@ -153,7 +157,9 @@ internal object FriendStreakRepository {
             cur.myProfile.lastStampTier == lastStampTier &&
             cur.myProfile.characterId == charId &&
             cur.myProfile.displayName == displayName &&
-            cur.myProfile.level == level
+            cur.myProfile.level == level &&
+            cur.myProfile.equippedTitleLevel == equippedTitleLevel &&
+            cur.myProfile.equippedFrameId == equippedFrameId
         ) {
             return@withContext
         }
@@ -179,6 +185,8 @@ internal object FriendStreakRepository {
                     bestStreak = bestStreak.coerceIn(0, 3650),
                     lastPositiveDate = lastPositiveDate,
                     lastStampTier = lastStampTier,
+                    equippedTitleLevel = equippedTitleLevel,
+                    equippedFrameId = equippedFrameId,
                     forceRefresh = forceRefresh
                 )
 
@@ -999,15 +1007,19 @@ internal object FriendStreakRepository {
             .filter { CalendarStreakPolicy.isPositiveStamp(it.value) }
             .maxByOrNull { it.key }
         val latestStampTier = FriendStreakPolicy.resolveLatestStampTier(snap.recentDayTiers)
+        val safeLevel = reward.currentLevel.coerceIn(1, 999)
+        val levelPerks = runCatching { LevelRewardStore.getPerks(appCtx, safeLevel) }.getOrNull()
         return ensureAndUpsertPublicProfile(
             uid = uid,
             displayName = resolveDisplayName(currentUser),
             characterId = charId,
-            level = reward.currentLevel.coerceIn(1, 999),
+            level = safeLevel,
             currentStreak = summary.currentStreak.coerceIn(0, 3650),
             bestStreak = summary.bestStreak.coerceIn(0, 3650),
             lastPositiveDate = latestPos?.key,
-            lastStampTier = latestStampTier
+            lastStampTier = latestStampTier,
+            equippedTitleLevel = levelPerks?.equippedTitleMilestone?.requiredLevel,
+            equippedFrameId = levelPerks?.equippedFrame?.id
         )
     }
 
@@ -1020,6 +1032,8 @@ internal object FriendStreakRepository {
         bestStreak: Int,
         lastPositiveDate: LocalDate?,
         lastStampTier: DailyHealthTier?,
+        equippedTitleLevel: Int? = null,
+        equippedFrameId: String? = null,
         forceRefresh: Boolean = false
     ): PublicFriendProfile {
         val safeDisplayName = displayName.take(30).ifBlank { "ITV 사용자" }
@@ -1030,6 +1044,8 @@ internal object FriendStreakRepository {
         val safeTier = lastStampTier?.takeIf {
             it.name in setOf("GOLD", "SILVER", "BRONZE", "WARNING", "CRITICAL")
         }
+        val safeTitleLevel = equippedTitleLevel?.takeIf { it in 1..safeLevel }
+        val safeFrameId = equippedFrameId?.take(30)?.takeIf { it.isNotBlank() }
 
         val cached = _state.value.myProfile
         if (!forceRefresh &&
@@ -1044,7 +1060,9 @@ internal object FriendStreakRepository {
                 currentStreak = safeStreak,
                 bestStreak = safeBestStreak,
                 lastPositiveDate = lastPositiveDate,
-                lastStampTier = safeTier
+                lastStampTier = safeTier,
+                equippedTitleLevel = safeTitleLevel,
+                equippedFrameId = safeFrameId
             )
         ) {
             return cached
@@ -1065,7 +1083,9 @@ internal object FriendStreakRepository {
                 currentStreak = safeStreak,
                 bestStreak = safeBestStreak,
                 lastPositiveDate = lastPositiveDate,
-                lastStampTier = safeTier
+                lastStampTier = safeTier,
+                equippedTitleLevel = safeTitleLevel,
+                equippedFrameId = safeFrameId
             )
         ) {
             return existing
@@ -1073,8 +1093,9 @@ internal object FriendStreakRepository {
 
         val friendCode = existing?.friendCode?.takeIf { FriendStreakPolicy.isValidFriendCode(it) }
             ?: allocateUniqueFriendCode(firestore, uid, now)
+        val updatedAtMs = maxOf(now, existing?.updatedAt ?: 0L)
 
-        val payload = mapOf(
+        val basePayload = mapOf(
             "uid" to uid,
             "friendCode" to friendCode,
             "displayName" to safeDisplayName,
@@ -1084,9 +1105,24 @@ internal object FriendStreakRepository {
             "bestStreak" to safeBestStreak,
             "lastPositiveDate" to lastPositiveDate?.toString(),
             "lastStampTier" to safeTier?.name,
-            "updatedAt" to maxOf(now, existing?.updatedAt ?: 0L)
+            "updatedAt" to updatedAtMs
         )
-        profileRef.set(payload).awaitTask()
+        val extendedPayload = basePayload + mapOf(
+            "equippedTitleLevel" to safeTitleLevel,
+            "equippedFrameId" to safeFrameId
+        )
+        runCatching {
+            profileRef.set(extendedPayload).awaitTask()
+        }.onFailure { err ->
+            val msg = err.message.orEmpty()
+            if (msg.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                // 아직 확장 규칙(equippedTitleLevel/equippedFrameId)이 배포되지 않은 환경에서도
+                // 친구 동기화가 실패하지 않도록 기존 10필드 스키마로 안전하게 폴백합니다.
+                profileRef.set(basePayload).awaitTask()
+            } else {
+                throw err
+            }
+        }
 
         return PublicFriendProfile(
             uid = uid,
@@ -1098,7 +1134,9 @@ internal object FriendStreakRepository {
             bestStreak = safeBestStreak,
             lastPositiveDate = lastPositiveDate,
             lastStampTier = safeTier,
-            updatedAt = payload["updatedAt"] as Long
+            updatedAt = updatedAtMs,
+            equippedTitleLevel = safeTitleLevel,
+            equippedFrameId = safeFrameId
         )
     }
 
@@ -1422,6 +1460,8 @@ internal object FriendStreakRepository {
         val lastPos = doc.getString("lastPositiveDate")?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val lastTier = doc.getString("lastStampTier")?.let { runCatching { DailyHealthTier.valueOf(it) }.getOrNull() }
         val updatedAt = doc.getLong("updatedAt") ?: 0L
+        val equippedTitleLevel = doc.getLong("equippedTitleLevel")?.toInt()?.takeIf { it in 1..level }
+        val equippedFrameId = doc.getString("equippedFrameId")?.take(30)?.takeIf { it.isNotBlank() }
         return PublicFriendProfile(
             uid = uid,
             friendCode = friendCode,
@@ -1432,7 +1472,9 @@ internal object FriendStreakRepository {
             bestStreak = bestStreak,
             lastPositiveDate = lastPos,
             lastStampTier = lastTier,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            equippedTitleLevel = equippedTitleLevel,
+            equippedFrameId = equippedFrameId
         )
     }
 

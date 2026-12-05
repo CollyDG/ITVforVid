@@ -48,27 +48,53 @@ import com.example.itv.infrastructure.coaching.InterventionJournal
 import com.example.itv.infrastructure.coaching.MissionStats
 import com.example.itv.domain.auth.UserProfile
 import com.example.itv.domain.coaching.MailboxNotice
+import com.example.itv.domain.coaching.PersonalMailboxSubTab
+import com.example.itv.domain.coaching.WalkPostcardEntry
 import com.example.itv.domain.coaching.WeeklyCoachLetter
 import com.example.itv.domain.records.DailyHealthTier
+import com.example.itv.domain.reward.LevelProfileFrame
+import com.example.itv.domain.reward.LevelRewardPolicy
+import com.example.itv.domain.reward.LevelUpCelebrationEvent
+import com.example.itv.domain.reward.StampInkStyle
+import com.example.itv.domain.reward.StampInkStylePolicy
+import com.example.itv.domain.reward.StampStreakGrantResult
+import com.example.itv.domain.reward.StreakBreakPromptState
+import com.example.itv.domain.reward.StreakProtectionSource
+import com.example.itv.domain.reward.StreakRewardConfig
+import com.example.itv.domain.reward.UserReward
 import com.example.itv.domain.social.FriendSocialState
+import com.example.itv.infrastructure.coaching.WalkPostcardStore
 import com.example.itv.infrastructure.coaching.WeeklyMailboxNotificationCoordinator
 import com.example.itv.infrastructure.coaching.WeeklyMailboxStore
+import com.example.itv.infrastructure.reward.CalendarRewardStore
+import com.example.itv.infrastructure.reward.LevelRewardStore
+import com.example.itv.infrastructure.reward.StampInkStyleStore
+import com.example.itv.infrastructure.reward.UserRewardStore
 import com.example.itv.presentation.character.CompanionPreviewActivity
 import com.example.itv.presentation.coaching.CoachingMonitorService
 import com.example.itv.presentation.components.*
 import com.example.itv.presentation.mailbox.WeeklyMailboxDialog
 import com.example.itv.presentation.mailbox.WoodenMailboxArt
+import com.example.itv.presentation.reward.LevelProfileAvatar
+import com.example.itv.presentation.reward.LevelRewardsDialog
+import com.example.itv.presentation.reward.LevelTitleChip
+import com.example.itv.presentation.reward.LevelUpCelebrationOverlay
 import com.example.itv.presentation.social.FriendTogetherDialog
 import com.example.itv.presentation.social.FriendTogetherPreviewFixtures
 import com.example.itv.presentation.social.FriendsHeaderIcon
 import com.example.itv.presentation.usage.ChestOpeningPreviewStrip
 import com.example.itv.presentation.usage.ChestOpeningRequest
+import com.example.itv.presentation.usage.DailyHealthStampBadge
 import com.example.itv.presentation.usage.DailyStampPrefs
 import com.example.itv.presentation.usage.DailyStampRitualOverlay
 import com.example.itv.presentation.usage.MonthlyChestOpeningOverlay
 import com.example.itv.presentation.usage.StampCharacterBitmapCache
+import com.example.itv.presentation.usage.StampInkStyleDialog
 import com.example.itv.presentation.usage.StampMotionTestBar
 import com.example.itv.presentation.usage.StampRitualRequest
+import com.example.itv.presentation.usage.StreakMilestoneCelebrationDialog
+import com.example.itv.presentation.usage.StreakProtectionConfirmDialog
+import com.example.itv.presentation.usage.stampBorderAccentColor
 import com.example.itv.ui.theme.ITVTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -108,17 +134,56 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
     var previewStampRitual by remember { mutableStateOf<StampRitualRequest?>(null) }
     var previewChestRequest by remember { mutableStateOf<ChestOpeningRequest?>(null) }
     var previewMailboxLetters by remember { mutableStateOf<List<WeeklyCoachLetter>?>(null) }
+    var previewMailboxPostcards by remember { mutableStateOf<List<WalkPostcardEntry>>(emptyList()) }
     var previewMailboxNotices by remember { mutableStateOf<List<MailboxNotice>>(emptyList()) }
+    var previewMailboxInitialSubTab by remember { mutableStateOf(PersonalMailboxSubTab.COACH_LETTER) }
+    var previewMailboxWalkCount by remember { mutableIntStateOf(100) }
+    var previewMailboxRestSeconds by remember { mutableStateOf(15L * 3600L + 40L * 60L) }
     var previewFriendsSession by remember { mutableStateOf<PreviewFriendsSession?>(null) }
+    var previewInkStyleSession by remember { mutableStateOf<PreviewInkStyleSession?>(null) }
+    var previewSimulatedStreak by rememberSaveable { mutableIntStateOf(7) }
+    var previewSimulatedInkStyleId by rememberSaveable { mutableStateOf(StampInkStyle.DEFAULT.id) }
+    var previewMilestoneGrant by remember { mutableStateOf<StampStreakGrantResult?>(null) }
+    var previewStreakBreakPrompt by remember { mutableStateOf<StreakBreakPromptState?>(null) }
+    var previewLevelUpEvent by remember { mutableStateOf<LevelUpCelebrationEvent?>(null) }
+    var previewLevelRewardsSession by remember { mutableStateOf<PreviewLevelRewardsSession?>(null) }
+    var previewSimulatedLevel by rememberSaveable { mutableIntStateOf(5) }
+    var previewSimulatedTitleLevel by rememberSaveable { mutableIntStateOf(5) }
+    var previewSimulatedFrameId by rememberSaveable { mutableStateOf(LevelProfileFrame.WARM_SUNLIGHT.id) }
     val selectedStampCharacter = remember { DailyStampPrefs.getSelectedCharacter(context) }
+
+    val realCalendarReward by CalendarRewardStore.state.collectAsState()
+    val realBestStreak = remember(realCalendarReward, context) {
+        (realCalendarReward ?: CalendarRewardStore.getSnapshot(context)).bestStreak
+    }
+    val realInkFlow by StampInkStyleStore.state.collectAsState()
+    val realInkState = realInkFlow ?: remember(context, realBestStreak) {
+        StampInkStyleStore.getState(context, realBestStreak)
+    }
+    val resolvedSimulatedInkStyle = remember(previewSimulatedInkStyleId, previewSimulatedStreak) {
+        StampInkStylePolicy.resolveSelectedStyle(
+            requestedStyleId = previewSimulatedInkStyleId,
+            highestStreak = previewSimulatedStreak
+        )
+    }
 
     BackHandler(
         enabled = previewStampRitual != null ||
             previewChestRequest != null ||
             previewMailboxLetters != null ||
-            previewFriendsSession != null
+            previewFriendsSession != null ||
+            previewInkStyleSession != null ||
+            previewMilestoneGrant != null ||
+            previewStreakBreakPrompt != null ||
+            previewLevelUpEvent != null ||
+            previewLevelRewardsSession != null
     ) {
         when {
+            previewLevelUpEvent != null -> previewLevelUpEvent = null
+            previewLevelRewardsSession != null -> previewLevelRewardsSession = null
+            previewStreakBreakPrompt != null -> previewStreakBreakPrompt = null
+            previewMilestoneGrant != null -> previewMilestoneGrant = null
+            previewInkStyleSession != null -> previewInkStyleSession = null
             previewFriendsSession != null -> previewFriendsSession = null
             previewMailboxLetters != null -> previewMailboxLetters = null
             previewStampRitual != null -> previewStampRitual = null
@@ -152,13 +217,101 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                         5 -> CategoryProbabilityTestPage(vm,s,busy)
                         6 -> InterventionContextBubbleTestPage(vm,s,busy)
                         else -> CalendarRewardPreviewTestPage(
-                            onLaunchStampPreview = { previewStampRitual = it },
+                            simulatedStreak = previewSimulatedStreak,
+                            onChangeSimulatedStreak = { previewSimulatedStreak = it },
+                            simulatedSelectedInkStyle = resolvedSimulatedInkStyle,
+                            realBestStreak = realBestStreak,
+                            realSelectedInkStyle = realInkState.selectedStyle,
+                            onOpenSimulatedInkDialog = { streak ->
+                                previewInkStyleSession = PreviewInkStyleSession(
+                                    simulatedStreak = streak,
+                                    isRealPersisted = false
+                                )
+                            },
+                            onOpenRealInkDialog = {
+                                previewInkStyleSession = PreviewInkStyleSession(
+                                    simulatedStreak = realBestStreak,
+                                    isRealPersisted = true
+                                )
+                            },
+                            onPreviewMilestoneUnlock = { milestoneDays ->
+                                val spec = StreakRewardConfig.MILESTONES.firstOrNull { it.requiredDays == milestoneDays }
+                                if (spec != null) {
+                                    previewSimulatedStreak = maxOf(previewSimulatedStreak, milestoneDays)
+                                    previewMilestoneGrant = StampStreakGrantResult(
+                                        date = LocalDate.now(),
+                                        tier = DailyHealthTier.GOLD,
+                                        resultingStreak = milestoneDays,
+                                        dailyBonusExp = 15L,
+                                        dailyBonusPoints = 10L,
+                                        unlockedMilestones = listOf(spec),
+                                        totalExpGained = 15L + spec.rewardExp,
+                                        totalPointsGained = 10L + spec.rewardPoints,
+                                        shieldsGained = spec.bonusShields,
+                                        overflowShieldBonusPoints = 0L,
+                                        didLevelUp = milestoneDays >= 7,
+                                        newLevel = when {
+                                            milestoneDays >= 30 -> 8
+                                            milestoneDays >= 14 -> 5
+                                            milestoneDays >= 7 -> 3
+                                            else -> 2
+                                        }
+                                    )
+                                }
+                            },
+                            onLaunchStampPreview = {
+                                previewStampRitual = it
+                            },
+                            onLaunchStreakBreakPreview = { prompt ->
+                                previewStreakBreakPrompt = prompt
+                            },
+                            onLaunchMorningStampWithStreakBreak = { ritual, prompt ->
+                                previewStampRitual = ritual.copy(
+                                    priorStreak = maxOf(ritual.priorStreak, prompt.priorStreak),
+                                    streakBreakPrompt = prompt
+                                )
+                            },
                             onLaunchChestPreview = { previewChestRequest = it },
-                            onLaunchWeeklyMailboxPreview = { letters, notices ->
+                            onLaunchWeeklyMailboxPreview = { letters, postcards, notices, initialSubTab, walkCount ->
+                                previewMailboxPostcards = postcards
                                 previewMailboxNotices = notices
+                                previewMailboxInitialSubTab = initialSubTab
+                                previewMailboxWalkCount = walkCount
+                                val maxFromPostcards = postcards.maxOfOrNull { it.cumulativeTotalRestSeconds } ?: 0L
+                    previewMailboxRestSeconds = if (postcards.none { it.isPreview }) {
+                        maxOf(maxFromPostcards, WalkPostcardStore.totalRestSeconds.value)
+                    } else {
+                        maxFromPostcards
+                    }
                                 previewMailboxLetters = letters
                             },
-                            onLaunchFriendsPreview = { previewFriendsSession = it }
+                            onLaunchFriendsPreview = { previewFriendsSession = it },
+                            simulatedLevel = previewSimulatedLevel,
+                            onChangeSimulatedLevel = { lvl ->
+                                previewSimulatedLevel = lvl
+                                val p = LevelRewardPolicy.buildPerks(lvl)
+                                previewSimulatedTitleLevel = p.equippedTitleMilestone.requiredLevel
+                                previewSimulatedFrameId = p.equippedFrame.id
+                            },
+                            onLaunchLevelUpPreview = { event ->
+                                previewLevelUpEvent = event
+                            },
+                            onOpenSimulatedLevelRewards = { lvl ->
+                                previewSimulatedLevel = lvl
+                                val p = LevelRewardPolicy.buildPerks(lvl)
+                                previewSimulatedTitleLevel = p.equippedTitleMilestone.requiredLevel
+                                previewSimulatedFrameId = p.equippedFrame.id
+                                previewLevelRewardsSession = PreviewLevelRewardsSession(
+                                    simulatedLevel = lvl,
+                                    isRealPersisted = false
+                                )
+                            },
+                            onOpenRealLevelRewards = {
+                                previewLevelRewardsSession = PreviewLevelRewardsSession(
+                                    simulatedLevel = UserRewardStore.getReward(context).currentLevel,
+                                    isRealPersisted = true
+                                )
+                            }
                         )
                     }
                 }
@@ -176,7 +329,59 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
         previewStampRitual?.let { req ->
             DailyStampRitualOverlay(
                 request = req,
-                onFinished = { previewStampRitual = null }
+                onResolveStreakProtection = { prompt, confirmProtect ->
+                    if (confirmProtect && prompt.canProtect) {
+                        val source = prompt.preferredSource
+                        val msg = when (source) {
+                            StreakProtectionSource.SHIELD ->
+                                "[미리보기] 강아지 껌 1개로 ${prompt.priorStreak}일 스트릭을 이어갔어요! (실제 데이터 미변경)"
+                            StreakProtectionSource.POINTS ->
+                                "[미리보기] 🪙 ${prompt.pointCost} P로 강아지 껌을 건네 ${prompt.priorStreak}일 스트릭을 이어갔어요! (실제 데이터 미변경)"
+                            null -> null
+                        }
+                        if (msg != null) {
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        source
+                    } else {
+                        val msg = if (prompt.canProtect) {
+                            "[미리보기] 강아지 껌을 주지 않아 불꽃이 꺼졌어요 (실제 데이터 미변경)"
+                        } else {
+                            "[미리보기] 강아지 껌·포인트가 부족해 불꽃이 꺼졌어요 (실제 데이터 미변경)"
+                        }
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        null
+                    }
+                },
+                onFinished = {
+                    previewStampRitual = null
+                }
+            )
+        }
+
+        previewStreakBreakPrompt?.let { prompt ->
+            StreakProtectionConfirmDialog(
+                state = prompt,
+                character = selectedStampCharacter,
+                onConfirmProtect = { source ->
+                    previewStreakBreakPrompt = null
+                    val msg = when (source) {
+                        StreakProtectionSource.SHIELD ->
+                            "[미리보기] 강아지 껌 1개로 ${prompt.priorStreak}일 스트릭을 이어갔어요! (실제 데이터 미변경)"
+                        StreakProtectionSource.POINTS ->
+                            "[미리보기] 🪙 ${prompt.pointCost} P로 강아지 껌을 건네 ${prompt.priorStreak}일 스트릭을 이어갔어요! (실제 데이터 미변경)"
+                    }
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                },
+                onDeclineBreak = {
+                    previewStreakBreakPrompt = null
+                    val msg = if (prompt.canProtect) {
+                        "[미리보기] 강아지 껌을 주지 않고 스트릭 초기화 선택 (실제 데이터 미변경)"
+                    } else {
+                        "[미리보기] 강아지 껌·포인트 부족 안내 확인 완료"
+                    }
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                }
             )
         }
 
@@ -184,9 +389,18 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
             WeeklyMailboxDialog(
                 letters = letters,
                 notices = previewMailboxNotices,
+                walkPostcards = previewMailboxPostcards,
+                totalWalkCount = previewMailboxWalkCount,
+                totalRestSecondsForWalk = previewMailboxRestSeconds,
+                initialPersonalSubTab = previewMailboxInitialSubTab,
                 onMarkAsRead = { letterId ->
                     previewMailboxLetters = previewMailboxLetters?.map { item ->
                         if (item.id == letterId) item.copy(isRead = true) else item
+                    }
+                },
+                onMarkPostcardAsRead = { postcardId ->
+                    previewMailboxPostcards = previewMailboxPostcards.map { item ->
+                        if (item.id == postcardId) item.copy(isRead = true) else item
                     }
                 },
                 onMarkNoticeAsRead = { noticeId ->
@@ -230,6 +444,202 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                 autoRefreshOnOpen = false
             )
         }
+
+        previewInkStyleSession?.let { session ->
+            if (session.isRealPersisted) {
+                StampInkStyleDialog(
+                    highestStreak = realBestStreak,
+                    selectedStyle = realInkState.selectedStyle,
+                    unlockedStyleIds = realInkState.unlockedStyleIds,
+                    isTestPreview = false,
+                    character = selectedStampCharacter,
+                    onSelectStyle = { style ->
+                        val applied = StampInkStyleStore.selectStyle(context, style, realBestStreak)
+                        if (applied) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "${style.emoji} '${style.title}'가 실제 캘린더에 적용되었어요!",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onPreviewRitual = { tier, style ->
+                        previewInkStyleSession = null
+                        previewStampRitual = StampRitualRequest(
+                            date = LocalDate.now(),
+                            tier = tier,
+                            score = 92,
+                            headline = "${style.emoji} ${style.title} 도장이 힘차게 찍혔어요!",
+                            isMorningAuto = false,
+                            isTestPreview = true,
+                            character = selectedStampCharacter,
+                            sourceCellBounds = null,
+                            inkStyleOverride = style
+                        )
+                    },
+                    onDismiss = { previewInkStyleSession = null }
+                )
+            } else {
+                val simUnlockedIds = remember(session.simulatedStreak) {
+                    StampInkStylePolicy.unlockedStyles(session.simulatedStreak).map { it.id }.toSet()
+                }
+                val simSelected = remember(previewSimulatedInkStyleId, session.simulatedStreak) {
+                    StampInkStylePolicy.resolveSelectedStyle(
+                        requestedStyleId = previewSimulatedInkStyleId,
+                        highestStreak = session.simulatedStreak
+                    )
+                }
+                StampInkStyleDialog(
+                    highestStreak = session.simulatedStreak,
+                    selectedStyle = simSelected,
+                    unlockedStyleIds = simUnlockedIds,
+                    isTestPreview = true,
+                    character = selectedStampCharacter,
+                    onSelectStyle = { style ->
+                        if (StampInkStylePolicy.isUnlocked(style, session.simulatedStreak, simUnlockedIds)) {
+                            previewSimulatedInkStyleId = style.id
+                            android.widget.Toast.makeText(
+                                context,
+                                "[미리보기] ${style.emoji} '${style.title}' 적용 (실제 저장은 바뀌지 않아요)",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onPreviewRitual = { tier, style ->
+                        previewInkStyleSession = null
+                        previewStampRitual = StampRitualRequest(
+                            date = LocalDate.now(),
+                            tier = tier,
+                            score = 92,
+                            headline = "${style.emoji} ${style.title} 도장이 힘차게 찍혔어요!",
+                            isMorningAuto = false,
+                            isTestPreview = true,
+                            character = selectedStampCharacter,
+                            sourceCellBounds = null,
+                            inkStyleOverride = style
+                        )
+                    },
+                    onDismiss = { previewInkStyleSession = null }
+                )
+            }
+        }
+
+        previewMilestoneGrant?.let { grant ->
+            StreakMilestoneCelebrationDialog(
+                grant = grant,
+                onOpenInkStyles = {
+                    val streak = grant.resultingStreak
+                    previewMilestoneGrant = null
+                    previewInkStyleSession = PreviewInkStyleSession(
+                        simulatedStreak = streak,
+                        isRealPersisted = false
+                    )
+                },
+                onDismiss = { previewMilestoneGrant = null }
+            )
+        }
+
+        previewLevelRewardsSession?.let { session ->
+            if (session.isRealPersisted) {
+                val realRewardFlow by UserRewardStore.rewardState.collectAsState()
+                val realReward = realRewardFlow ?: remember(context) { UserRewardStore.getReward(context) }
+                val realCustomFlow by LevelRewardStore.customization.collectAsState()
+                val realCustom = realCustomFlow ?: remember(context) { LevelRewardStore.getCustomization(context) }
+                val realPerks = remember(realReward.currentLevel, realCustom) {
+                    LevelRewardPolicy.buildPerks(
+                        level = realReward.currentLevel,
+                        selectedTitleLevel = realCustom.selectedTitleLevel,
+                        selectedFrameId = realCustom.selectedFrameId
+                    )
+                }
+                LevelRewardsDialog(
+                    userReward = realReward,
+                    equippedTitleLevel = realPerks.equippedTitleMilestone.requiredLevel,
+                    equippedFrame = realPerks.equippedFrame,
+                    isTestPreview = false,
+                    onSelectTitle = { reqLevel ->
+                        if (LevelRewardStore.selectTitle(context, reqLevel, realReward.currentLevel)) {
+                            val m = LevelRewardPolicy.MILESTONES.firstOrNull { it.requiredLevel == reqLevel }
+                            android.widget.Toast.makeText(
+                                context,
+                                "${m?.titleEmoji.orEmpty()} '${m?.title.orEmpty()}' 칭호를 실제 적용했어요!",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onSelectFrame = { frame ->
+                        if (LevelRewardStore.selectProfileFrame(context, frame, realReward.currentLevel)) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "${frame.emoji} '${frame.title}' 테두리를 실제 적용했어요!",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onDismiss = { previewLevelRewardsSession = null }
+                )
+            } else {
+                val simPerks = remember(session.simulatedLevel, previewSimulatedTitleLevel, previewSimulatedFrameId) {
+                    LevelRewardPolicy.buildPerks(
+                        level = session.simulatedLevel,
+                        selectedTitleLevel = previewSimulatedTitleLevel,
+                        selectedFrameId = previewSimulatedFrameId
+                    )
+                }
+                val simReward = remember(session.simulatedLevel) {
+                    UserReward(
+                        totalExp = ((session.simulatedLevel - 1) * 100L + 60L).coerceAtLeast(0L),
+                        currentLevel = session.simulatedLevel,
+                        currentLevelExp = 60L,
+                        nextLevelExpRequired = 100L,
+                        currentPoints = 850L
+                    )
+                }
+                LevelRewardsDialog(
+                    userReward = simReward,
+                    equippedTitleLevel = simPerks.equippedTitleMilestone.requiredLevel,
+                    equippedFrame = simPerks.equippedFrame,
+                    isTestPreview = true,
+                    onSelectTitle = { reqLevel ->
+                        previewSimulatedTitleLevel = reqLevel
+                        val m = LevelRewardPolicy.MILESTONES.firstOrNull { it.requiredLevel == reqLevel }
+                        android.widget.Toast.makeText(
+                            context,
+                            "[미리보기] ${m?.titleEmoji.orEmpty()} '${m?.title.orEmpty()}' 칭호 장착 (실제 저장은 바뀌지 않아요)",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onSelectFrame = { frame ->
+                        previewSimulatedFrameId = frame.id
+                        android.widget.Toast.makeText(
+                            context,
+                            "[미리보기] ${frame.emoji} '${frame.title}' 테두리 장착 (실제 저장은 바뀌지 않아요)",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onDismiss = { previewLevelRewardsSession = null }
+                )
+            }
+        }
+
+        previewLevelUpEvent?.let { event ->
+            LevelUpCelebrationOverlay(
+                event = event,
+                onOpenRewardsCatalog = {
+                    val targetLevel = event.newLevel
+                    previewLevelUpEvent = null
+                    previewSimulatedLevel = targetLevel
+                    val p = LevelRewardPolicy.buildPerks(targetLevel)
+                    previewSimulatedTitleLevel = p.equippedTitleMilestone.requiredLevel
+                    previewSimulatedFrameId = p.equippedFrame.id
+                    previewLevelRewardsSession = PreviewLevelRewardsSession(
+                        simulatedLevel = targetLevel,
+                        isRealPersisted = false
+                    )
+                },
+                onDismiss = { previewLevelUpEvent = null }
+            )
+        }
     }
 }
 
@@ -237,6 +647,16 @@ private data class PreviewFriendsSession(
     val socialState: FriendSocialState,
     val currentUser: UserProfile?,
     val initialTab: Int = 0
+)
+
+private data class PreviewInkStyleSession(
+    val simulatedStreak: Int,
+    val isRealPersisted: Boolean
+)
+
+private data class PreviewLevelRewardsSession(
+    val simulatedLevel: Int,
+    val isRealPersisted: Boolean
 )
 @Composable
 internal fun TestSection(title: String,content: @Composable ColumnScope.()->Unit) {
@@ -2327,10 +2747,31 @@ private fun LongformObservationPage() {
 
 @Composable
 private fun CalendarRewardPreviewTestPage(
+    simulatedStreak: Int,
+    onChangeSimulatedStreak: (Int) -> Unit,
+    simulatedSelectedInkStyle: StampInkStyle,
+    realBestStreak: Int,
+    realSelectedInkStyle: StampInkStyle,
+    onOpenSimulatedInkDialog: (Int) -> Unit,
+    onOpenRealInkDialog: () -> Unit,
+    onPreviewMilestoneUnlock: (Int) -> Unit,
     onLaunchStampPreview: (StampRitualRequest) -> Unit,
+    onLaunchStreakBreakPreview: (StreakBreakPromptState) -> Unit,
+    onLaunchMorningStampWithStreakBreak: (StampRitualRequest, StreakBreakPromptState) -> Unit,
     onLaunchChestPreview: (ChestOpeningRequest) -> Unit,
-    onLaunchWeeklyMailboxPreview: (List<WeeklyCoachLetter>, List<MailboxNotice>) -> Unit,
-    onLaunchFriendsPreview: (PreviewFriendsSession) -> Unit
+    onLaunchWeeklyMailboxPreview: (
+        List<WeeklyCoachLetter>,
+        List<WalkPostcardEntry>,
+        List<MailboxNotice>,
+        PersonalMailboxSubTab,
+        Int
+    ) -> Unit,
+    onLaunchFriendsPreview: (PreviewFriendsSession) -> Unit,
+    simulatedLevel: Int,
+    onChangeSimulatedLevel: (Int) -> Unit,
+    onLaunchLevelUpPreview: (LevelUpCelebrationEvent) -> Unit,
+    onOpenSimulatedLevelRewards: (Int) -> Unit,
+    onOpenRealLevelRewards: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2344,6 +2785,143 @@ private fun CalendarRewardPreviewTestPage(
             value = withContext(Dispatchers.Default) {
                 StampCharacterBitmapCache.preload(context, selectedStampCharacter)
                 StampCharacterBitmapCache.getMonochromeOutline(context, selectedStampCharacter)
+            }
+        }
+    }
+
+    TestSection("🎉 레벨업 축하 팝업 · 레벨별 보상 미리보기") {
+        val levelTransitions = remember {
+            listOf(
+                Triple(1, 2, "Lv.1→2 (일반 +50P)"),
+                Triple(2, 3, "Lv.2→3 (🌱 새싹 +5%)"),
+                Triple(4, 5, "Lv.4→5 (☀️ 햇살+개껌3)"),
+                Triple(7, 8, "Lv.7→8 (🌙 별빛 +10%)"),
+                Triple(9, 10, "Lv.9→10 (🎀 은빛 리본)"),
+                Triple(14, 15, "Lv.14→15 (🌿 월계수+개껌4)"),
+                Triple(19, 20, "Lv.19→20 (👑 왕관+개껌5)"),
+                Triple(29, 30, "Lv.29→30 (✨ 오로라 마스터)")
+            )
+        }
+        var selectedTransitionIdx by rememberSaveable { mutableIntStateOf(2) }
+        val activeTransition = levelTransitions.getOrElse(selectedTransitionIdx) { levelTransitions.first() }
+        val previewPerks = remember(simulatedLevel) { LevelRewardPolicy.buildPerks(simulatedLevel) }
+
+        Text(
+            text = "강한 개입처럼 캐릭터가 정면으로 달려오다 앞발을 들고 점프하는 순간 폭죽·위쪽 화살표·'레벨 업!' 문구가 함께 터지는 레벨업 축하 팝업과, 레벨별 칭호·프로필 테두리·개껌 보유 한도 보상 창을 그대로 미리볼 수 있어요. (실제 저장 데이터는 바뀌지 않아요)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // 선택된 가상 레벨 프로필·칭호 실시간 미리보기 카드
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.2.dp, ItvLine)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LevelProfileAvatar(
+                    frame = previewPerks.equippedFrame,
+                    size = 54.dp
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ItvGreen
+                        ) {
+                            Text(
+                                text = "Lv.$simulatedLevel",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        LevelTitleChip(
+                            emoji = previewPerks.equippedTitleMilestone.titleEmoji,
+                            title = previewPerks.equippedTitleMilestone.title,
+                            frame = previewPerks.equippedFrame,
+                            compact = true
+                        )
+                    }
+                    Text(
+                        text = "${previewPerks.equippedFrame.emoji} ${previewPerks.equippedFrame.title} · 🦴 개껌 한도 ${previewPerks.maxDogChews}개 · 포인트 +${previewPerks.pointBonusPercent}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 레벨업 시나리오 선택 칩
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            levelTransitions.forEachIndexed { idx, (_, newLv, label) ->
+                FilterChip(
+                    selected = selectedTransitionIdx == idx,
+                    onClick = {
+                        selectedTransitionIdx = idx
+                        onChangeSimulatedLevel(newLv)
+                    },
+                    label = { Text(label, fontSize = 11.sp, maxLines = 1) }
+                )
+            }
+        }
+
+        Button(
+            onClick = {
+                val (oldLv, newLv, _) = activeTransition
+                onChangeSimulatedLevel(newLv)
+                onLaunchLevelUpPreview(
+                    LevelRewardPolicy.buildLevelUpEvent(
+                        oldLevel = oldLv,
+                        newLevel = newLv,
+                        isTestPreview = true
+                    )
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = ItvGreen)
+        ) {
+            Text(
+                text = "🎉 레벨업 축하 팝업 보기 (Lv.${activeTransition.first} → Lv.${activeTransition.second})",
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onOpenSimulatedLevelRewards(simulatedLevel) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🏆 보상 창 (Lv.$simulatedLevel)", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onOpenRealLevelRewards,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("내 실제 보상 창", maxLines = 1)
             }
         }
     }
@@ -2527,9 +3105,9 @@ private fun CalendarRewardPreviewTestPage(
         }
     }
 
-    TestSection("주간 코치 편지(우편함) 미리보기") {
+    TestSection("주간 편지 · 산책 일지/엽서(우편함) 미리보기") {
         Text(
-            text = "실제 홈 우편함과 완전히 동일한 화면(WeeklyMailboxDialog)을 열어 개인·공지 탭, 새 우편·읽은 우편 목록, 실링 개봉·펼치기 연출, ? 도움말까지 그대로 확인할 수 있습니다. (실제 저장 데이터는 바뀌지 않아요)",
+            text = "실제 홈 우편함과 완전히 동일한 화면(WeeklyMailboxDialog)을 열어 개인(코치 편지 / 산책 일지·엽서)·공지 탭, 5개 산책 코스 테마 일러스트와 위로 편지, 실링 개봉·펼치기 연출까지 그대로 확인할 수 있습니다. (실제 저장 데이터는 바뀌지 않아요)",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -2542,7 +3120,15 @@ private fun CalendarRewardPreviewTestPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { onLaunchWeeklyMailboxPreview(emptyList(), emptyList()) }
+                    .clickable {
+                        onLaunchWeeklyMailboxPreview(
+                            emptyList(),
+                            emptyList(),
+                            emptyList(),
+                            PersonalMailboxSubTab.COACH_LETTER,
+                            0
+                        )
+                    }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 WoodenMailboxArt(hasUnread = false, modifier = Modifier.size(76.dp))
@@ -2558,14 +3144,24 @@ private fun CalendarRewardPreviewTestPage(
                                 context = context,
                                 preferRealData = false
                             )
+                            val postcards = WalkPostcardStore.buildPreviewPostcardsForTestTab(
+                                context = context,
+                                preferRealData = false
+                            )
                             val notices = WeeklyMailboxStore.buildSampleNoticesForTestTab()
-                            onLaunchWeeklyMailboxPreview(letters, notices)
+                            onLaunchWeeklyMailboxPreview(
+                                letters,
+                                postcards,
+                                notices,
+                                PersonalMailboxSubTab.WALK_POSTCARD,
+                                100
+                            )
                         }
                     }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 WoodenMailboxArt(hasUnread = true, modifier = Modifier.size(76.dp))
-                Text("새 우편 도착 (열기)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFFC8433A))
+                Text("새 우편 · 엽서 (열기)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFFC8433A))
             }
         }
         Row(
@@ -2579,30 +3175,74 @@ private fun CalendarRewardPreviewTestPage(
                             context = context,
                             preferRealData = false
                         )
+                        val postcards = WalkPostcardStore.buildPreviewPostcardsForTestTab(
+                            context = context,
+                            preferRealData = false
+                        )
                         val notices = WeeklyMailboxStore.buildSampleNoticesForTestTab()
-                        onLaunchWeeklyMailboxPreview(letters, notices)
+                        onLaunchWeeklyMailboxPreview(
+                            letters,
+                            postcards,
+                            notices,
+                            PersonalMailboxSubTab.WALK_POSTCARD,
+                            100
+                        )
                     }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1.1f),
                 colors = ButtonDefaults.buttonColors(containerColor = ItvGreen)
             ) {
-                Text("우편함 미리보기", maxLines = 1)
+                Text("🐾 산책 일지·엽서 보기", maxLines = 1)
             }
             OutlinedButton(
                 onClick = {
                     scope.launch {
                         val letters = WeeklyMailboxStore.buildPreviewMailboxForTestTab(
                             context = context,
-                            preferRealData = true
+                            preferRealData = false
+                        )
+                        val postcards = WalkPostcardStore.buildPreviewPostcardsForTestTab(
+                            context = context,
+                            preferRealData = false
                         )
                         val notices = WeeklyMailboxStore.buildSampleNoticesForTestTab()
-                        onLaunchWeeklyMailboxPreview(letters, notices)
+                        onLaunchWeeklyMailboxPreview(
+                            letters,
+                            postcards,
+                            notices,
+                            PersonalMailboxSubTab.COACH_LETTER,
+                            100
+                        )
                     }
                 },
                 modifier = Modifier.weight(1f)
             ) {
-                Text("내 기록 우편함", maxLines = 1)
+                Text("✉️ 코치 편지 보기", maxLines = 1)
             }
+        }
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    val letters = WeeklyMailboxStore.buildPreviewMailboxForTestTab(
+                        context = context,
+                        preferRealData = true
+                    )
+                    WalkPostcardStore.loadIfNeeded(context)
+                    val realPostcards = WalkPostcardStore.postcards.value
+                    val realWalkCount = WalkPostcardStore.totalWalkCount.value
+                    val notices = WeeklyMailboxStore.buildSampleNoticesForTestTab()
+                    onLaunchWeeklyMailboxPreview(
+                        letters,
+                        realPostcards,
+                        notices,
+                        PersonalMailboxSubTab.WALK_POSTCARD,
+                        realWalkCount
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("내 실제 기록 우편함 열기", maxLines = 1)
         }
         OutlinedButton(
             onClick = {
@@ -2629,14 +3269,335 @@ private fun CalendarRewardPreviewTestPage(
         }
     }
 
+    TestSection("🎨 도장 테두리 · 스트릭 해금/적용 미리보기") {
+        val unlockedCount = remember(simulatedStreak) {
+            StampInkStylePolicy.unlockedStyles(simulatedStreak).size
+        }
+        val activeBorderColor = stampBorderAccentColor(simulatedSelectedInkStyle)
+
+        Text(
+            text = "실제 캘린더 상단 '테두리' 버튼과 완전히 동일한 화면(StampInkStyleDialog)을 엽니다. 기존 스탬프 색은 유지하고 스트릭(3/7/14/30일)으로만 해금되는 벚꽃·별빛·무궁화·황금 왕관 테두리를 테스트할 수 있어요. (시뮬레이션은 실제 데이터를 바꾸지 않아요)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // Current simulated preview status strip
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = ItvCardSurface,
+            border = BorderStroke(1.2.dp, activeBorderColor.copy(alpha = 0.45f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                DailyHealthStampBadge(
+                    tier = DailyHealthTier.GOLD,
+                    size = 44.dp,
+                    character = selectedStampCharacter,
+                    preloadedOutlineBitmap = sharedOutlineBitmap,
+                    inkStyleOverride = simulatedSelectedInkStyle
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "시뮬레이션 적용: ${simulatedSelectedInkStyle.emoji} ${simulatedSelectedInkStyle.title}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = activeBorderColor
+                    )
+                    Text(
+                        text = "가상 스트릭 ${simulatedStreak}일 · 해금 ${unlockedCount}/${StampInkStyle.entries.size}개 (실제 적용: ${realSelectedInkStyle.emoji} ${realSelectedInkStyle.title})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Streak day simulator chips
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "가상 스트릭 일수 선택 (해금 조건 테스트)",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(0, 3, 7, 14, 30).forEach { days ->
+                    val selected = simulatedStreak == days
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onChangeSimulatedStreak(days) },
+                        label = {
+                            Text(
+                                text = if (days == 0) "0일 (기본)" else "${days}일",
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onOpenSimulatedInkDialog(simulatedStreak) },
+                modifier = Modifier.weight(1.15f),
+                colors = ButtonDefaults.buttonColors(containerColor = ItvGreen)
+            ) {
+                Text("🎨 해금·적용 UI (${simulatedStreak}일)", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onOpenRealInkDialog,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("내 실제 설정 (${realBestStreak}일)", maxLines = 1)
+            }
+        }
+
+        // Milestone celebration preview row
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "🎉 마일스톤 달성 시 테두리 해금 축하 팝업 미리보기",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    3 to "🌸 3일",
+                    7 to "🌙 7일",
+                    14 to "🌺 14일",
+                    30 to "👑 30일"
+                ).forEach { (days, label) ->
+                    OutlinedButton(
+                        onClick = { onPreviewMilestoneUnlock(days) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                    ) {
+                        Text(label, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+
+    TestSection("🛡️ 아침 스탬프 · 스트릭 불꽃 / 보호권 연출 미리보기") {
+        var previewBreakTier by rememberSaveable { mutableStateOf(DailyHealthTier.BRONZE.name) }
+        val selectedBreakTier = remember(previewBreakTier) {
+            runCatching { DailyHealthTier.valueOf(previewBreakTier) }.getOrDefault(DailyHealthTier.BRONZE)
+        }
+        val effectivePriorStreak = simulatedStreak.coerceAtLeast(1)
+
+        Text(
+            text = "아침 도장 상단의 스트릭 불꽃 연출을 테스트합니다. 연속 성공 시 불꽃이 활활 타오르며 일수가 올라가고, 부정 등급(슬픔/화남/아픔)으로 스트릭이 끊길 때는 불꽃이 꺼지기 직전 보호권/150P 팝업이 뜹니다. 보호 시 방패 막기 + 재점화 모션이, 미보호 시 불꽃이 꺼지는 모션이 재생됩니다. (실제 데이터 미변경)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "가상 기존 연속 스트릭 & 부정 스탬프 등급 선택",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(1, 3, 7, 14, 30).forEach { days ->
+                    val selected = effectivePriorStreak == days
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onChangeSimulatedStreak(days) },
+                        label = {
+                            Text(
+                                text = "🔥 ${days}일",
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                            )
+                        }
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    DailyHealthTier.BRONZE to "😢 슬픔",
+                    DailyHealthTier.WARNING to "😠 화남",
+                    DailyHealthTier.CRITICAL to "🤒 아픔"
+                ).forEach { (tier, label) ->
+                    val selected = selectedBreakTier == tier
+                    FilterChip(
+                        selected = selected,
+                        onClick = { previewBreakTier = tier.name },
+                        label = {
+                            Text(
+                                text = label,
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        fun buildBreakPrompt(shields: Int, points: Long) = StreakBreakPromptState(
+            date = LocalDate.now().minusDays(1),
+            tier = selectedBreakTier,
+            priorStreak = effectivePriorStreak,
+            availableShields = shields,
+            availablePoints = points,
+            isTestPreview = true
+        )
+
+        fun buildBreakRitual(headline: String) = StampRitualRequest(
+            date = LocalDate.now().minusDays(1),
+            tier = selectedBreakTier,
+            score = when (selectedBreakTier) {
+                DailyHealthTier.BRONZE -> 68
+                DailyHealthTier.WARNING -> 56
+                else -> 42
+            },
+            headline = headline,
+            isMorningAuto = true,
+            isTestPreview = true,
+            character = selectedStampCharacter,
+            sourceCellBounds = null,
+            inkStyleOverride = simulatedSelectedInkStyle,
+            priorStreak = effectivePriorStreak
+        )
+
+        Button(
+            onClick = {
+                onLaunchStampPreview(
+                    StampRitualRequest(
+                        date = LocalDate.now().minusDays(1),
+                        tier = DailyHealthTier.GOLD,
+                        score = 92,
+                        headline = "연속 스트릭 불꽃이 활활 타올라 ${effectivePriorStreak + 1}일째가 되었어요!",
+                        isMorningAuto = true,
+                        isTestPreview = true,
+                        character = selectedStampCharacter,
+                        sourceCellBounds = null,
+                        inkStyleOverride = simulatedSelectedInkStyle,
+                        priorStreak = effectivePriorStreak
+                    )
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = ItvGreen)
+        ) {
+            Text("🔥 도장 쾅! → 연속 불꽃 타오르기 (${effectivePriorStreak}일 → ${effectivePriorStreak + 1}일)", maxLines = 1, fontSize = 12.sp)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val prompt = buildBreakPrompt(shields = 1, points = 240L)
+                    onLaunchMorningStampWithStreakBreak(
+                        buildBreakRitual(""),
+                        prompt
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🦴 도장 → 강아지 껌", maxLines = 1, fontSize = 11.5.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    val prompt = buildBreakPrompt(shields = 0, points = 300L)
+                    onLaunchMorningStampWithStreakBreak(
+                        buildBreakRitual(""),
+                        prompt
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🪙 도장 → 150P 개껌", maxLines = 1, fontSize = 11.5.sp)
+            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                val prompt = buildBreakPrompt(shields = 0, points = 80L)
+                onLaunchMorningStampWithStreakBreak(
+                    buildBreakRitual(""),
+                    prompt
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("💨 도장 쾅! → 개껌·포인트 부족 (80P, 불꽃 꺼짐)", maxLines = 1, fontSize = 12.sp)
+        }
+
+        Text(
+            text = "확인 팝업만 바로 열어보기",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onLaunchStreakBreakPreview(buildBreakPrompt(shields = 1, points = 240L)) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🦴 강아지 껌", maxLines = 1, fontSize = 11.5.sp)
+            }
+            OutlinedButton(
+                onClick = { onLaunchStreakBreakPreview(buildBreakPrompt(shields = 0, points = 300L)) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🪙 150P", maxLines = 1, fontSize = 11.5.sp)
+            }
+            OutlinedButton(
+                onClick = { onLaunchStreakBreakPreview(buildBreakPrompt(shields = 0, points = 80L)) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("💔 부족", maxLines = 1, fontSize = 11.5.sp)
+            }
+        }
+    }
+
     TestSection("홈 캘린더 도장·보물상자 연출 미리보기") {
         Text(
-            text = "홈 화면 성능 최적화를 위해 테스트용 미리보기 바를 이곳으로 이동했습니다. 실제 기록이나 포인트·상자 수령 상태는 변경되지 않습니다.",
+            text = "위에서 선택한 시뮬레이션 도장 테두리(${simulatedSelectedInkStyle.emoji} ${simulatedSelectedInkStyle.title})와 가상 스트릭(${simulatedStreak}일)이 아래 5단계 도장 '쾅!' 연출에 그대로 적용됩니다. 실제 기록이나 포인트·상자 수령 상태는 변경되지 않습니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         StampMotionTestBar(
             preloadedOutlineBitmap = sharedOutlineBitmap,
+            inkStyleOverride = simulatedSelectedInkStyle,
             onTestTier = { testTier ->
                 val (sampleScore, sampleHeadline) = when (testTier) {
                     DailyHealthTier.GOLD -> 90 to "취침 전 스마트폰 절제와 숏폼 탈출이 모두 완벽한 날이었어요!"
@@ -2644,6 +3605,19 @@ private fun CalendarRewardPreviewTestPage(
                     DailyHealthTier.BRONZE -> 68 to "조금 아쉽지만 괜찮아요. 내일은 취침 전 조금만 일찍 내려놔요."
                     DailyHealthTier.WARNING -> 56 to "숏폼 연속 시청과 늦은 사용이 겹쳤어요. 잠시 쉬어갈 타이밍이에요!"
                     else -> 42 to "야간 과사용과 숏폼 몰입이 심했어요. 오늘 밤은 꼭 푹 쉬어주세요!"
+                }
+                val isPositive = testTier == DailyHealthTier.GOLD || testTier == DailyHealthTier.SILVER
+                val sampleBreakPrompt = if (!isPositive && simulatedStreak > 0) {
+                    StreakBreakPromptState(
+                        date = LocalDate.now().minusDays(1),
+                        tier = testTier,
+                        priorStreak = simulatedStreak,
+                        availableShields = 1,
+                        availablePoints = 300L,
+                        isTestPreview = true
+                    )
+                } else {
+                    null
                 }
                 onLaunchStampPreview(
                     StampRitualRequest(
@@ -2654,7 +3628,10 @@ private fun CalendarRewardPreviewTestPage(
                         isMorningAuto = false,
                         isTestPreview = true,
                         character = selectedStampCharacter,
-                        sourceCellBounds = null
+                        sourceCellBounds = null,
+                        inkStyleOverride = simulatedSelectedInkStyle,
+                        priorStreak = simulatedStreak,
+                        streakBreakPrompt = sampleBreakPrompt
                     )
                 )
             }
@@ -2670,6 +3647,153 @@ private fun CalendarRewardPreviewTestPage(
                 )
             }
         )
+    }
+
+    TestSection("🎨 앱 꾸미기 상점 · ITV Plus 구독 시뮬레이션") {
+        val ctx = LocalContext.current
+        LaunchedEffect(Unit) {
+            com.example.itv.infrastructure.customization.AppCustomizationStore.initialize(ctx)
+            com.example.itv.infrastructure.subscription.SubscriptionEntitlementStore.initialize(ctx)
+            com.example.itv.infrastructure.reward.UserRewardStore.getReward(ctx)
+        }
+        val isPlusActive = com.example.itv.infrastructure.subscription.SubscriptionEntitlementStore.rememberIsPlusActive()
+        val effectiveBubble = com.example.itv.infrastructure.customization.AppCustomizationStore.rememberEffectiveBubbleStyle()
+        val effectiveCalendar = com.example.itv.infrastructure.customization.AppCustomizationStore.rememberEffectiveCalendarTheme()
+        val effectiveSeason = com.example.itv.infrastructure.customization.AppCustomizationStore.rememberEffectiveSeasonMode()
+        val customSnap by com.example.itv.infrastructure.customization.AppCustomizationStore.snapshot.collectAsState()
+        val rewardSnap by com.example.itv.infrastructure.reward.UserRewardStore.rewardState.collectAsState()
+        val currentPoints = rewardSnap?.currentPoints ?: 0L
+        val trialStatus = remember(customSnap.seasonTrialSeason, customSnap.seasonTrialStartedAtMs) {
+            com.example.itv.domain.customization.AppCustomizationPolicy.evaluateSeasonTrial(
+                trialSeason = customSnap.seasonTrialSeason,
+                startedAtMs = customSnap.seasonTrialStartedAtMs
+            )
+        }
+        var showTestShopDialog by remember { mutableStateOf(false) }
+
+        Text(
+            text = "ITV Plus(A형 구분형) 구독 시뮬레이션과 첫 계절 7일 무료 체험 만료/초기화, 앱 꾸미기 상점(코칭 말풍선·캘린더 테마·4계절·개껌)을 바로 테스트할 수 있어요.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = ItvCardSurface,
+            border = BorderStroke(1.2.dp, ItvLine)
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isPlusActive) "✦ ITV Plus 구독 활성 (시뮬레이션)" else "일반 무료 회원 상태",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isPlusActive) ItvGreen else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "4계절+자동 전환 즉시 해금 · Plus 전용 테마/말풍선 · 포인트 +20%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isPlusActive,
+                        onCheckedChange = { checked ->
+                            com.example.itv.infrastructure.subscription.SubscriptionEntitlementStore
+                                .setDevPreviewPlusActive(ctx, checked)
+                            android.widget.Toast.makeText(
+                                ctx,
+                                if (checked) "✦ ITV Plus 시뮬레이션을 켰어요!" else "일반 무료 회원 상태로 전환했어요 (미보유 Plus 아이템 자동 폴백)",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                }
+
+                HorizontalDivider(color = ItvLine.copy(alpha = 0.5f))
+
+                Text(
+                    text = "보유 포인트: ${currentPoints} P · 말풍선: ${effectiveBubble.emoji} ${effectiveBubble.title}\n" +
+                        "캘린더: ${effectiveCalendar.emoji} ${effectiveCalendar.title} · 계절: ${effectiveSeason.emoji} ${effectiveSeason.label}\n" +
+                        if (trialStatus.isActive && trialStatus.trialSeason != null) {
+                            "첫 계절 7일 체험: ${trialStatus.trialSeason.emoji} ${trialStatus.trialSeason.label} (남은 ${trialStatus.remainingDays}일)"
+                        } else {
+                            "첫 계절 7일 체험: 만료됨"
+                        },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { showTestShopDialog = true },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🎨 꾸미기 상점 열기", maxLines = 1, fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    val res = com.example.itv.infrastructure.reward.UserRewardStore.grantBonusReward(
+                        context = ctx,
+                        expGain = 0L,
+                        pointGain = 1000L
+                    )
+                    android.widget.Toast.makeText(
+                        ctx,
+                        "🪙 +${res.pointsGained} P 지급 완료 (현재 ${res.currentPoints} P)",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🪙 +1,000 P 지급", maxLines = 1, fontSize = 12.sp)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    com.example.itv.infrastructure.customization.AppCustomizationStore.resetSeasonTrialForTesting(ctx)
+                    android.widget.Toast.makeText(ctx, "🎁 현재 달 계절 7일 무료 체험을 다시 시작했어요!", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🎁 7일 체험 시작", maxLines = 1, fontSize = 11.5.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    com.example.itv.infrastructure.customization.AppCustomizationStore.expireSeasonTrialForTesting(ctx)
+                    android.widget.Toast.makeText(ctx, "⌛ 첫 계절 7일 체험을 만료시켰어요 (미보유 시 기본 배경 복귀)", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("⌛ 7일 체험 만료", maxLines = 1, fontSize = 11.5.sp)
+            }
+        }
+
+        if (showTestShopDialog) {
+            com.example.itv.presentation.shop.AppCustomizationShopDialog(
+                initialTab = 0,
+                onDismiss = { showTestShopDialog = false }
+            )
+        }
     }
 }
 

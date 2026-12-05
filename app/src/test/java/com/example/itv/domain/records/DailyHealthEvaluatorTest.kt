@@ -76,8 +76,8 @@ class DailyHealthEvaluatorTest {
                 hasShortformTracking = true,
                 shortformTotalMs = 20 * 60_000L,
                 shortformSwipes = 30L,
-                shortformAvgSessionMs = 10 * 60_000L,
-                shortformMaxSessionMs = 16 * 60_000L,
+                shortformAvgSessionMs = 14 * 60_000L,
+                shortformMaxSessionMs = 20 * 60_000L,
                 shortformSpm = 1.8,
                 baselineShortformDailyMs = 30 * 60_000L,
                 baselineSpm = 2.0,
@@ -503,5 +503,141 @@ class DailyHealthEvaluatorTest {
         val outerScore = outerOnlyEval.axes.first { it.id == "sleep" }.score
         val innerScore = innerOnlyEval.axes.first { it.id == "sleep" }.score
         assertTrue("Expected inner hour score ($innerScore) < outer hour score ($outerScore)", innerScore < outerScore)
+    }
+
+    @Test
+    fun `dismiss penalty deducts daily health score and can downgrade stamp tier`() {
+        val baseContext = DailyHealthContext(
+            date = sampleDate,
+            isToday = false,
+            isFinalized = true,
+            bedtimeMinute = 20,
+            wakeupMinute = 440,
+            sleepDurationMinutes = 420.0,
+            baselineBedtimeMinute = 30,
+            preSleepUsageMinutes = 2.0,
+            preSleepShortformMinutes = 0.0,
+            hasShortformTracking = true,
+            shortformTotalMs = 10 * 60_000L,
+            shortformSwipes = 15L,
+            shortformAvgSessionMs = 5 * 60_000L,
+            shortformMaxSessionMs = 8 * 60_000L,
+            shortformSpm = 1.5,
+            baselineShortformDailyMs = 35 * 60_000L,
+            baselineSpm = 2.0,
+            totalPhoneMs = 120 * 60_000L,
+            phoneAvgSessionMs = 10 * 60_000L,
+            phoneMaxSessionMs = 24 * 60_000L,
+            phoneShortformRatio = 0.08,
+            baselinePhoneDailyMs = 180 * 60_000L,
+            baselinePhoneDailySampleDays = 14,
+            isRestDay = false
+        )
+
+        val baseline = DailyHealthEvaluator.evaluate(baseContext)
+        val penalizedOnce = DailyHealthEvaluator.evaluate(
+            baseContext.copy(dismissPenaltyPoints = 6, penalizedDismissCount = 1)
+        )
+        val penalizedMax = DailyHealthEvaluator.evaluate(
+            baseContext.copy(dismissPenaltyPoints = 18, penalizedDismissCount = 3)
+        )
+
+        assertEquals(baseline.score - 6, penalizedOnce.score)
+        assertEquals(6, penalizedOnce.dismissPenaltyPoints)
+        assertEquals(1, penalizedOnce.penalizedDismissCount)
+        assertTrue(penalizedOnce.cautions.any { it.contains("무료 닫기 초과 1회") })
+
+        assertEquals(baseline.score - 18, penalizedMax.score)
+        assertEquals(DailyHealthTier.GOLD, baseline.tier)
+        assertTrue(
+            "Expected max dismiss penalty (-18) to downgrade GOLD tier, got ${penalizedMax.tier} (${penalizedMax.score})",
+            penalizedMax.tier != DailyHealthTier.GOLD
+        )
+    }
+
+    @Test
+    fun `8h16m phone with 2h34m shortform evaluates 31 percent ratio instead of 100 percent`() {
+        val totalPhoneMs = (8 * 60 + 16) * 60_000L   // 8h 16m = 496m
+        val shortformMs = (2 * 60 + 34) * 60_000L    // 2h 34m = 154m
+
+        val result = DailyHealthEvaluator.evaluate(
+            DailyHealthContext(
+                date = sampleDate,
+                isToday = false,
+                isFinalized = true,
+                bedtimeMinute = 20,
+                baselineBedtimeMinute = 30,
+                sleepDurationMinutes = 420.0,
+                hasShortformTracking = true,
+                shortformTotalMs = shortformMs,
+                shortformSwipes = 300L,
+                shortformAvgSessionMs = 20 * 60_000L,
+                shortformMaxSessionMs = 35 * 60_000L,
+                totalPhoneMs = totalPhoneMs,
+                phoneAvgSessionMs = 18 * 60_000L,
+                phoneMaxSessionMs = 45 * 60_000L
+            )
+        )
+
+        val sessionAxis = result.axes.first { it.id == "session" }
+        assertTrue("Expected '숏폼 비중 31%' in summary, got: ${sessionAxis.summary}", sessionAxis.summary.contains("숏폼 비중 31%"))
+        assertTrue(
+            "Should NOT trigger >=38% very-high shortform ratio caution at 31%: ${result.cautions}",
+            result.cautions.none { it.contains("숏폼 비중이") }
+        )
+        // 82 baseline + 2 session bonus - 12 (22..37% shortform ratio) = 72
+        assertEquals(72, sessionAxis.score)
+    }
+
+    @Test
+    fun `first-intervention daytime and nighttime escape speeds align with praise and neutral bands`() {
+        // 1. avg 12m, max 18m -> praise (+10)
+        val praiseEval = DailyHealthEvaluator.evaluate(
+            DailyHealthContext(
+                date = sampleDate,
+                isToday = false,
+                isFinalized = true,
+                hasShortformTracking = true,
+                shortformTotalMs = 24 * 60_000L,
+                shortformSwipes = 30L,
+                shortformAvgSessionMs = 12 * 60_000L,
+                shortformMaxSessionMs = 18 * 60_000L
+            )
+        )
+        val praiseSf = praiseEval.axes.first { it.id == "shortform" }
+        assertEquals(90, praiseSf.score) // 82 + 10 (escape) - 2 (24m volume)
+        assertTrue(praiseEval.praises.any { it.contains("깔끔하게 끊어냈어요") })
+
+        // 2. avg 15m, max 19m (daytime 18-19m + nighttime 10-11m first intervention escape) -> neutral (0), no session caution
+        val neutralEval = DailyHealthEvaluator.evaluate(
+            DailyHealthContext(
+                date = sampleDate,
+                isToday = false,
+                isFinalized = true,
+                hasShortformTracking = true,
+                shortformTotalMs = 30 * 60_000L,
+                shortformSwipes = 40L,
+                shortformAvgSessionMs = 15 * 60_000L,
+                shortformMaxSessionMs = 19 * 60_000L
+            )
+        )
+        val neutralSf = neutralEval.axes.first { it.id == "shortform" }
+        assertEquals(76, neutralSf.score) // 82 + 0 (escape) - 6 (30m volume)
+        assertTrue(neutralEval.cautions.none { it.contains("세션이 길게") || it.contains("연속 몰입") })
+
+        // 3. avg 18m, max 26m -> caution (-10)
+        val cautionEval = DailyHealthEvaluator.evaluate(
+            DailyHealthContext(
+                date = sampleDate,
+                isToday = false,
+                isFinalized = true,
+                hasShortformTracking = true,
+                shortformTotalMs = 36 * 60_000L,
+                shortformSwipes = 50L,
+                shortformAvgSessionMs = 18 * 60_000L,
+                shortformMaxSessionMs = 26 * 60_000L
+            )
+        )
+        assertTrue(cautionEval.cautions.any { it.contains("숏폼 세션이 길게 이어졌어요") })
     }
 }

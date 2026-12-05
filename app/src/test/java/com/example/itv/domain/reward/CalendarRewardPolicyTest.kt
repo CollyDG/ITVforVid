@@ -315,4 +315,90 @@ class CalendarRewardPolicyTest {
         assertTrue(may13.connectsLeft)
         assertFalse(may13.connectsRight)
     }
+
+    @Test
+    fun streakBreakPromptCoversShieldPointsInsufficientAndSkipCases() {
+        val breakDate = LocalDate.of(2026, 12, 1)
+        val priorDays = mapOf(
+            LocalDate.of(2026, 11, 28) to DailyHealthTier.GOLD,
+            LocalDate.of(2026, 11, 29) to DailyHealthTier.SILVER,
+            LocalDate.of(2026, 11, 30) to DailyHealthTier.GOLD,
+            breakDate to DailyHealthTier.BRONZE
+        )
+
+        // 1. Shield available -> prefers SHIELD
+        val shieldPrompt = CalendarStreakPolicy.evaluateStreakBreakPrompt(
+            date = breakDate,
+            tier = DailyHealthTier.BRONZE,
+            dayTiers = priorDays,
+            protectedDates = emptySet(),
+            availableShields = 1,
+            availablePoints = 300L
+        )!!
+        assertEquals(3, shieldPrompt.priorStreak)
+        assertEquals(StreakProtectionSource.SHIELD, shieldPrompt.preferredSource)
+        assertTrue(shieldPrompt.canProtect)
+
+        // 2. No shield, enough points -> prefers POINTS
+        val pointsPrompt = CalendarStreakPolicy.evaluateStreakBreakPrompt(
+            date = breakDate,
+            tier = DailyHealthTier.WARNING,
+            dayTiers = priorDays,
+            protectedDates = emptySet(),
+            availableShields = 0,
+            availablePoints = 150L
+        )!!
+        assertEquals(3, pointsPrompt.priorStreak)
+        assertEquals(StreakProtectionSource.POINTS, pointsPrompt.preferredSource)
+        assertTrue(pointsPrompt.canProtect)
+
+        // 3. No shield and insufficient points -> prompt informs user (canProtect = false)
+        val insufficientPrompt = CalendarStreakPolicy.evaluateStreakBreakPrompt(
+            date = breakDate,
+            tier = DailyHealthTier.CRITICAL,
+            dayTiers = priorDays,
+            protectedDates = emptySet(),
+            availableShields = 0,
+            availablePoints = 80L
+        )!!
+        assertEquals(3, insufficientPrompt.priorStreak)
+        assertNull(insufficientPrompt.preferredSource)
+        assertFalse(insufficientPrompt.canProtect)
+
+        // 4. Positive stamp -> no prompt
+        assertNull(
+            CalendarStreakPolicy.evaluateStreakBreakPrompt(
+                date = breakDate,
+                tier = DailyHealthTier.SILVER,
+                dayTiers = priorDays + (breakDate to DailyHealthTier.SILVER),
+                protectedDates = emptySet(),
+                availableShields = 1,
+                availablePoints = 300L
+            )
+        )
+
+        // 5. Already protected date -> no prompt
+        assertNull(
+            CalendarStreakPolicy.evaluateStreakBreakPrompt(
+                date = breakDate,
+                tier = DailyHealthTier.BRONZE,
+                dayTiers = priorDays,
+                protectedDates = setOf(breakDate),
+                availableShields = 1,
+                availablePoints = 300L
+            )
+        )
+
+        // 6. No prior streak -> no prompt
+        assertNull(
+            CalendarStreakPolicy.evaluateStreakBreakPrompt(
+                date = breakDate,
+                tier = DailyHealthTier.BRONZE,
+                dayTiers = mapOf(breakDate to DailyHealthTier.BRONZE),
+                protectedDates = emptySet(),
+                availableShields = 2,
+                availablePoints = 500L
+            )
+        )
+    }
 }

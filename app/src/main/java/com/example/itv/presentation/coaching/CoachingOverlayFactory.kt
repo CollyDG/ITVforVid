@@ -130,6 +130,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         var committed = false
         var onRewardDismiss: (() -> Unit)? = null
         var completionRecommendation: com.example.itv.domain.coaching.RestRecommendation? = null
+        var preGrantedReward: com.example.itv.domain.reward.RewardGrantResult? = null
         var recommendation: com.example.itv.domain.coaching.RestRecommendation? = null
         var rewardClaimed = false
         var bubbleFollow: Runnable? = null
@@ -206,6 +207,9 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
      * 드래그 호버, 인사, 보상, 재시도 등 기존 모든 인터랙션과 100% 호환됩니다.
      */
     private inner class PuppySpeechBubbleView(ctx: Context) : LinearLayout(ctx) {
+        private val bubbleStyle = com.example.itv.infrastructure.customization.AppCustomizationStore
+            .getEffectiveBubbleStyle(ctx)
+        private val isDarkBubble = bubbleStyle == com.example.itv.domain.customization.CoachingBubbleStyle.MIDNIGHT_STAR
         private val badgeContainer: LinearLayout
         private val headlineView: TextView
         private val sublineView: TextView
@@ -213,7 +217,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         init {
             orientation = VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = com.example.itv.presentation.character.PuppyBubbleDrawable()
+            background = com.example.itv.presentation.character.PuppyBubbleDrawable(bubbleStyle)
             setPadding(dp(18), dp(14), dp(18), dp(26))
 
             badgeContainer = LinearLayout(ctx).apply {
@@ -232,7 +236,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 textSize = 14.5f
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setTextColor(Color.rgb(24, 34, 22))
+                setTextColor(bubbleStyle.textColorArgb)
                 setLineSpacing(dp(2).toFloat(), 1.15f)
                 applyKoreanPhraseBreak(this)
             }
@@ -242,7 +246,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 textSize = 11.5f
                 setTypeface(null, Typeface.NORMAL)
                 gravity = Gravity.CENTER
-                setTextColor(Color.rgb(92, 108, 95))
+                setTextColor(bubbleStyle.subTextColorArgb)
                 setLineSpacing(dp(1).toFloat(), 1.12f)
                 visibility = View.GONE
                 applyKoreanPhraseBreak(this)
@@ -272,6 +276,31 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             headlineView.textSize = sp
         }
 
+        fun setHeadlineWithSubline(
+            headline: String,
+            subline: String?,
+            isAlert: Boolean = false
+        ) {
+            badgeContainer.visibility = View.GONE
+            badgeContainer.removeAllViews()
+            headlineView.text = KoreanTextWrapUtils.preventAwkwardWrap(headline)
+            if (!subline.isNullOrBlank()) {
+                sublineView.text = KoreanTextWrapUtils.preventAwkwardWrap(subline)
+                sublineView.setTypeface(null, Typeface.BOLD)
+                sublineView.setTextColor(
+                    when {
+                        isDarkBubble && isAlert -> Color.rgb(255, 180, 171)
+                        isDarkBubble -> Color.rgb(168, 247, 192)
+                        isAlert -> Color.rgb(180, 35, 24)
+                        else -> Color.rgb(27, 94, 32)
+                    }
+                )
+                sublineView.visibility = View.VISIBLE
+            } else {
+                sublineView.visibility = View.GONE
+            }
+        }
+
         fun setOfferContent(content: OfferBubbleContent) {
             badgeContainer.removeAllViews()
             if (content.badges.isNotEmpty()) {
@@ -298,6 +327,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
 
             if (!content.subline.isNullOrBlank()) {
                 sublineView.text = KoreanTextWrapUtils.preventAwkwardWrap(content.subline)
+                sublineView.setTypeface(null, Typeface.NORMAL)
+                sublineView.setTextColor(bubbleStyle.subTextColorArgb)
                 sublineView.visibility = View.VISIBLE
             } else {
                 sublineView.visibility = View.GONE
@@ -424,6 +455,13 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             sessions[result.first]?.completionRecommendation = recommendation
         }
         return result
+    }
+
+    fun setCompletionReward(
+        root: View,
+        grant: com.example.itv.domain.reward.RewardGrantResult
+    ) {
+        sessions[root]?.preGrantedReward = grant
     }
 
     fun attachControls(root: View, onReady: (() -> Unit)? = null, onInteraction: ((Boolean) -> Unit)? = null) {
@@ -1335,23 +1373,30 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 s.dog.setImageResource(R.drawable.itv_motion_front)
                 s.dog.tag = R.drawable.itv_motion_front
                 val isStrong = s.completionRecommendation?.isFacedownRequired == true
-                val result = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(context, isStrong)
-                s.speech.text = if (result.didLevelUp) {
-                    CoachingSpeechCatalog.pickSpeech(
-                        situation = SpeechSituation.LEVEL_UP,
-                        tone = s.tone,
-                        level = result.newLevel,
-                        exp = result.expGained,
-                        points = result.pointsGained
-                    )
-                } else {
-                    CoachingSpeechCatalog.pickSpeech(
-                        situation = SpeechSituation.REWARD_CLAIMED,
-                        tone = s.tone,
-                        level = result.newLevel,
-                        exp = result.expGained,
-                        points = result.pointsGained
-                    )
+                val result = s.preGrantedReward
+                    ?: com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(context, isStrong)
+                s.speech.text = when {
+                    result.dailyCapReached -> {
+                        "푹 쉬어줘서 고마워요! 오늘 휴식 보너스(${result.dailyRewardCap}회)는 모두 챙겼어요 🐾"
+                    }
+                    result.didLevelUp -> {
+                        CoachingSpeechCatalog.pickSpeech(
+                            situation = SpeechSituation.LEVEL_UP,
+                            tone = s.tone,
+                            level = result.newLevel,
+                            exp = result.expGained,
+                            points = result.pointsGained
+                        )
+                    }
+                    else -> {
+                        CoachingSpeechCatalog.pickSpeech(
+                            situation = SpeechSituation.REWARD_CLAIMED,
+                            tone = s.tone,
+                            level = result.newLevel,
+                            exp = result.expGained,
+                            points = result.pointsGained
+                        )
+                    }
                 }
                 if (!isLandscape) {
                     snapSpeechToDog(s, width, height, preferBelow = false)
@@ -1535,7 +1580,9 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             try { wm.updateViewLayout(s.dog, s.dogParams) } catch (_: Exception) {}
             s.animator?.cancel()
             s.dog.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            s.speech.text = "집: 쉬기\n좌우·아래 가장자리: 나중에\n철창: 닫기"
+            val dismissStatus = com.example.itv.infrastructure.coaching.DailyDismissStore.getInstance(context).getStatus()
+            val cageGuide = com.example.itv.domain.coaching.DailyDismissPolicy.grabGuideCageLine(dismissStatus)
+            s.speech.text = "집: 쉬기\n좌우·아래 가장자리: 나중에\n$cageGuide"
         }
 
         s.dog.setOnTouchListener { _, event ->
@@ -1591,7 +1638,12 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                             s.hoveringPen = over; s.shake?.cancel(); s.dog.rotation = 0f
                             if (over) {
                                 s.dog.setImageResource(R.drawable.itv_motion_sad); s.dog.tag = R.drawable.itv_motion_sad
-                                s.speech.text = CoachingSpeechCatalog.pickSpeech(SpeechSituation.HOVER_CAGE, s.tone)
+                                val dismissStatus = com.example.itv.infrastructure.coaching.DailyDismissStore.getInstance(context).getStatus()
+                                s.speech.setHeadlineWithSubline(
+                                    headline = CoachingSpeechCatalog.pickSpeech(SpeechSituation.HOVER_CAGE, s.tone),
+                                    subline = com.example.itv.domain.coaching.DailyDismissPolicy.hoverCageSubline(dismissStatus),
+                                    isAlert = !dismissStatus.nextDismissIsFree
+                                )
                                 s.shake = ValueAnimator.ofFloat(-6f, 6f, -6f, 6f, 0f).apply {
                                     duration = 1000; repeatCount = 2
                                     addUpdateListener { if (!s.stopped) s.dog.rotation = it.animatedValue as Float }
@@ -1689,6 +1741,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         prepareSeconds: Long = com.example.itv.domain.coaching.TestCoachingPolicy.MISSION_START_MS / 1000L,
         restSeconds: Long = com.example.itv.domain.coaching.TestCoachingPolicy.REST_MS / 1000L,
         recommendation: com.example.itv.domain.coaching.RestRecommendation? = null,
+        dismissSubline: String? = null,
+        dismissIsAlert: Boolean = false,
         finished: () -> Unit
     ) {
         val s = sessions[root]
@@ -2007,7 +2061,16 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                     s.dogParams.y = s.cage.bottom - s.dogParams.height - dp(8)
                 }
                 s.dog.setImageResource(R.drawable.itv_motion_sad)
-                s.speech.text = CoachingSpeechCatalog.pickSpeech(SpeechSituation.REACT_DISMISS, s.tone)
+                val dismissHeadline = CoachingSpeechCatalog.pickSpeech(SpeechSituation.REACT_DISMISS, s.tone)
+                if (!dismissSubline.isNullOrBlank()) {
+                    s.speech.setHeadlineWithSubline(
+                        headline = dismissHeadline,
+                        subline = dismissSubline,
+                        isAlert = dismissIsAlert
+                    )
+                } else {
+                    s.speech.text = dismissHeadline
+                }
                 val fenceView = s.fence
                 val fenceLayout = s.fenceParams
                 if (fenceView != null && fenceLayout != null) {
@@ -2018,13 +2081,17 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 }
             }
         }
-        val (_, screenHeight) = resolveViewportSize()
-        s.speechParams?.let { sp ->
-            val maxY = (screenHeight - (s.speech.height.takeIf { it > 0 } ?: dp(90)) - dp(24)).coerceAtLeast(dp(12))
-            sp.y = (s.dogParams.y + s.dogParams.height + dp(6)).coerceIn(dp(12), maxY)
-            try { wm.updateViewLayout(s.speech, sp) } catch (_: Exception) {}
-        }
+        val (screenWidth, screenHeight) = resolveViewportSize()
         try { wm.updateViewLayout(s.dog, s.dogParams) } catch (_: Exception) {}
+        if (title != "나중에" && s.cage.width() > 0) {
+            snapSpeechToDog(s, screenWidth, screenHeight, preferBelow = false)
+        } else {
+            s.speechParams?.let { sp ->
+                val maxY = (screenHeight - (s.speech.height.takeIf { it > 0 } ?: dp(90)) - dp(24)).coerceAtLeast(dp(12))
+                sp.y = (s.dogParams.y + s.dogParams.height + dp(6)).coerceIn(dp(12), maxY)
+                try { wm.updateViewLayout(s.speech, sp) } catch (_: Exception) {}
+            }
+        }
         s.reaction = Runnable {
             if (!s.stopped) {
                 val callback = s.reactionFinished
@@ -2032,7 +2099,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 callback?.invoke()
             }
         }
-        handler.postDelayed(s.reaction!!, 1600L)
+        val reactionHoldMs = if (title != "나중에" && !dismissSubline.isNullOrBlank()) 2200L else 1600L
+        handler.postDelayed(s.reaction!!, reactionHoldMs)
     }
 
     private var activeCountdownHudView: View? = null

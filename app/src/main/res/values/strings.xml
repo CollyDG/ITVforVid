@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">ITV</string>
+    <string name="itv_status_widget_label">ITV 강아지 상태</string>
+    <string name="itv_status_widget_description">오늘의 5단계 강아지 표정과 연속 스트릭 불꽃을 2×2 위젯으로 확인해요.</string>
 </resources>

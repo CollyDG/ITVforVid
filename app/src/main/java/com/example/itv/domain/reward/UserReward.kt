@@ -29,7 +29,10 @@ data class RewardGrantResult(
     val currentLevelExp: Long,
     val nextLevelExpRequired: Long,
     val totalExp: Long,
-    val currentPoints: Long
+    val currentPoints: Long,
+    val dailyCapReached: Boolean = false,
+    val dailyRewardCount: Int = 0,
+    val dailyRewardCap: Int = DailyRestRewardPolicy.DAILY_REWARD_CAP
 )
 
 /**

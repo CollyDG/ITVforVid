@@ -5,6 +5,7 @@ import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Shader
 import androidx.core.graphics.createBitmap
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -13,31 +14,55 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 
 /**
@@ -84,32 +109,18 @@ internal fun buildDotGridBrush(
 }
 
 /**
- * Lightweight notebook dot-grid background painted via a single tiled BitmapShader draw call.
+ * Clean stationery canvas background without dot-grid pattern.
  */
 @Composable
 fun ItvDotGridBackground(
     modifier: Modifier = Modifier,
-    dotSpacing: Dp = 18.dp,
-    dotRadius: Dp = 1.25.dp,
+    @Suppress("UNUSED_PARAMETER") dotSpacing: Dp = 18.dp,
+    @Suppress("UNUSED_PARAMETER") dotRadius: Dp = 1.25.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val bgColor = MaterialTheme.colorScheme.background
-    val dotColor = ItvDotGridColor.copy(alpha = 0.72f)
     Box(
-        modifier = modifier
-            .background(bgColor)
-            .drawWithCache {
-                val dotBrush = buildDotGridBrush(
-                    stepPx = dotSpacing.toPx(),
-                    radiusPx = dotRadius.toPx(),
-                    dotColor = dotColor
-                )
-                onDrawBehind {
-                    if (dotBrush != null) {
-                        drawRect(brush = dotBrush)
-                    }
-                }
-            },
+        modifier = modifier.background(bgColor),
         content = content
     )
 }
@@ -236,3 +247,334 @@ fun ItvTactileButton(
         }
     }
 }
+
+/**
+ * Unified tactile 3D modal dialog shell combining:
+ * 1. Season-linked signboard header bar (tactile circular icon badge + bold title + optional
+ *    subtitle/badge/actions + circular tactile ✕ close button) paired with a 3D bevel highlight rim
+ *    and hard ink drop shadow lip.
+ * 2. Clean, high-contrast layered body surface (optional scroll) + optional unified tactile footer.
+ * 3. Lightweight spring entrance motion (0.94 -> 1.0 scale + fade-in, Draw-phase only, 0fps idle).
+ */
+@Composable
+fun ItvTactileDialog(
+    onDismiss: () -> Unit,
+    title: String,
+    icon: String? = null,
+    iconContent: (@Composable BoxScope.() -> Unit)? = null,
+    subtitle: String? = null,
+    widthFraction: Float = 0.93f,
+    maxHeight: Dp = 660.dp,
+    fillMaxHeightFraction: Float? = null,
+    scrollable: Boolean = true,
+    bodyPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    bodyVerticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(12.dp),
+    bodyHorizontalAlignment: Alignment.Horizontal = Alignment.Start,
+    showTopCloseButton: Boolean = true,
+    titleBadge: (@Composable () -> Unit)? = null,
+    headerActions: (@Composable RowScope.() -> Unit)? = null,
+    confirmLabel: String? = "닫기",
+    onConfirm: (() -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val isDark = LocalDarkTheme.current
+    val textInk = if (isDark) Color(0xFFE2EBE4) else Color(0xFF241E19)
+    val subInk = if (isDark) Color(0xFFA6B7A9) else Color(0xFF61564B)
+    val bevelHighlight = if (isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.65f)
+    val footerBg = if (isDark) Color(0xFF151E19) else Color(0xFFF6F1E7)
+    val inkShadowColor = ItvInkShadow
+    val dialogShape = RoundedCornerShape(26.dp)
+    val shadowX = 2.5.dp
+    val shadowY = 5.dp
+
+    // 4) Lightweight spring entrance (Draw-phase only, settles to 0fps)
+    val entranceProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        entranceProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = 0.78f,
+                stiffness = 520f
+            )
+        )
+    }
+
+    val sizeModifier = if (fillMaxHeightFraction != null) {
+        Modifier
+            .fillMaxWidth(widthFraction)
+            .fillMaxHeight(fillMaxHeightFraction)
+    } else {
+        Modifier
+            .fillMaxWidth(widthFraction)
+            .heightIn(max = maxHeight)
+    }
+
+    PauseSeasonalMotionWhileActive()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = sizeModifier
+                .graphicsLayer {
+                    val p = entranceProgress.value
+                    val s = 0.94f + 0.06f * p
+                    scaleX = s
+                    scaleY = s
+                    alpha = p.coerceIn(0f, 1f)
+                }
+                .padding(end = shadowX, bottom = shadowY)
+                .drawWithCache {
+                    val sx = shadowX.toPx()
+                    val sy = shadowY.toPx()
+                    val outline = dialogShape.createOutline(size, layoutDirection, this)
+                    onDrawBehind {
+                        translate(left = sx, top = sy) {
+                            drawOutline(outline = outline, color = inkShadowColor)
+                        }
+                    }
+                },
+            shape = dialogShape,
+            color = ItvCardSurface,
+            contentColor = textInk,
+            border = BorderStroke(2.dp, ItvInkBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawWithCache {
+                        val dp1 = 1.dp.toPx()
+                        val inset = 2.2f * dp1
+                        val r = 23.8f * dp1
+                        val bevelStroke = Stroke(width = 1.3f * dp1)
+                        onDrawWithContent {
+                            drawContent()
+                            // Subtle 3D inner bevel highlight around the card rim
+                            drawRoundRect(
+                                color = bevelHighlight,
+                                topLeft = Offset(inset, inset),
+                                size = Size(
+                                    (size.width - inset * 2f).coerceAtLeast(0f),
+                                    (size.height - inset * 2f).coerceAtLeast(0f)
+                                ),
+                                cornerRadius = CornerRadius(r, r),
+                                style = bevelStroke
+                            )
+                        }
+                    }
+            ) {
+                // 1) Season-linked 3D Header Band
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .itvSeasonalSignboardSurface(
+                            accent = SeasonalSurfaceAccent.WIDE_BAR,
+                            cornerRadius = 24.dp
+                        )
+                        .padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (iconContent != null || icon != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = ItvCardSurface,
+                            border = BorderStroke(1.4.dp, ItvInkBorder),
+                            shadowElevation = 1.dp,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (iconContent != null) {
+                                    iconContent()
+                                } else if (icon != null) {
+                                    Text(text = icon, fontSize = 17.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = title,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = textInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            titleBadge?.invoke()
+                        }
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = subInk,
+                                maxLines = 2,
+                                lineHeight = 15.sp,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (headerActions != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            content = headerActions
+                        )
+                    }
+
+                    if (showTopCloseButton) {
+                        ItvTactileButton(
+                            onClick = onDismiss,
+                            shape = CircleShape,
+                            containerColor = ItvCardSurface,
+                            contentColor = subInk,
+                            borderColor = ItvInkBorder,
+                            shadowColor = ItvInkShadow,
+                            borderWidth = 1.4.dp,
+                            shadowOffsetX = 1.dp,
+                            shadowOffsetY = 2.dp,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "✕",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = subInk
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Crisp ink-tinted separator between seasonal header and clean content surface
+                HorizontalDivider(
+                    thickness = 1.4.dp,
+                    color = ItvInkBorder.copy(alpha = if (isDark) 0.55f else 0.28f)
+                )
+
+                // 2) Clean Body Layer
+                val bodyWeightModifier = if (fillMaxHeightFraction != null) {
+                    Modifier.weight(1f)
+                } else {
+                    Modifier.weight(1f, fill = false)
+                }
+                val bodyScrollModifier = if (scrollable) {
+                    Modifier.verticalScroll(rememberScrollState())
+                } else {
+                    Modifier
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(bodyWeightModifier)
+                        .graphicsLayer()
+                        .then(bodyScrollModifier)
+                        .padding(bodyPadding),
+                    verticalArrangement = bodyVerticalArrangement,
+                    horizontalAlignment = bodyHorizontalAlignment,
+                    content = content
+                )
+
+                // 3) Unified Tactile Footer Bar
+                if (footer != null || confirmLabel != null) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = ItvLine.copy(alpha = if (isDark) 0.55f else 0.75f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(footerBg)
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (footer != null) {
+                            footer()
+                        } else if (confirmLabel != null) {
+                            ItvTactileButton(
+                                onClick = { (onConfirm ?: onDismiss).invoke() },
+                                shape = RoundedCornerShape(14.dp),
+                                containerColor = ItvCardSurface,
+                                contentColor = textInk,
+                                borderColor = ItvInkBorder,
+                                shadowColor = ItvInkShadow,
+                                borderWidth = 1.6.dp,
+                                shadowOffsetX = 1.5.dp,
+                                shadowOffsetY = 2.5.dp,
+                                modifier = Modifier.fillMaxWidth(0.54f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = confirmLabel,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = textInk
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Recessed inset tray card for grouping related details inside [ItvTactileDialog] with clean
+ * layered depth.
+ */
+@Composable
+fun ItvDialogInsetSection(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+    verticalSpacing: Dp = 6.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val isDark = LocalDarkTheme.current
+    val labelColor = if (isDark) Color(0xFF85E3B3) else ItvGreen
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(15.dp),
+        color = ItvInsetSurface,
+        border = BorderStroke(1.dp, ItvLine.copy(alpha = if (isDark) 0.60f else 0.85f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(verticalSpacing)
+        ) {
+            if (!title.isNullOrBlank()) {
+                Text(
+                    text = title,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = labelColor
+                )
+            }
+            content()
+        }
+    }
+}
+

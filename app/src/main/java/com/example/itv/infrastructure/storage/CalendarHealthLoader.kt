@@ -11,6 +11,7 @@ import com.example.itv.domain.records.DailyHealthAssessment
 import com.example.itv.domain.records.DailyHealthContext
 import com.example.itv.domain.records.DailyHealthEvaluator
 import com.example.itv.domain.records.DailyHealthTier
+import com.example.itv.domain.records.DailyHourlyBreakdown
 import com.example.itv.domain.records.HourlyUsageBucket
 import com.example.itv.domain.records.NightReport
 import com.example.itv.domain.records.NightSegment
@@ -20,8 +21,10 @@ import com.example.itv.domain.records.SleepPlausibilityPolicy
 import com.example.itv.domain.records.SleepSummaryPolicy
 import com.example.itv.domain.records.TimeWindowMs
 import com.example.itv.domain.records.WeightedPreSleepUsage
+import com.example.itv.domain.records.calculateDailyHourlyBreakdowns
 import com.example.itv.infrastructure.coaching.UserCoachingSettingsStore
 import com.example.itv.infrastructure.records.AndroidRecordSource
+import com.example.itv.infrastructure.reward.CalendarRewardStore
 import com.example.itv.infrastructure.storage.shortform.ShortformPersonalStatsStore
 import com.example.itv.presentation.usage.DailyStampPrefs
 import kotlinx.coroutines.Dispatchers
@@ -88,7 +91,7 @@ internal object CalendarHealthLoader {
 
     private const val MIN_PHONE_SESSION_MS = 120_000L // 2분 미만 퀵체크 필터링
     private const val DEFAULT_CACHE_MAX_AGE_MS = 120_000L
-    private const val MAX_CACHED_MONTHS = 4
+    private const val MAX_CACHED_MONTHS = 8
 
     private data class MonthCacheKey(
         val viewMonth: YearMonth,
@@ -218,6 +221,80 @@ internal object CalendarHealthLoader {
         val isFinalized: Boolean
     )
 
+    /**
+     * Scans the current month and up to [lookbackMonths] past months that have archived/recorded
+     * usage data, returning `(goldCount, silverCount)` per month so calendar month-navigation
+     * buttons (`<` / `>`) can show alert lights whenever another month has unclaimed reward chests.
+     */
+    suspend fun scanMonthsHappyTallies(
+        context: Context,
+        today: LocalDate,
+        stampedDates: Set<String> = DailyStampPrefs.getStampedDates(context),
+        lookbackMonths: Long = MonthlyUsageArchiveStore.MAX_RETENTION_MONTHS
+    ): Map<YearMonth, Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val currentMonth = YearMonth.from(today)
+        val result = linkedMapOf<YearMonth, Pair<Int, Int>>()
+
+        // Gather known months that have any stored records so empty months aren't needlessly evaluated
+        val archivedDates = MonthlyUsageArchiveStore.getAllDailyRecords(appCtx).keys
+        val archivedMonths = archivedDates.mapNotNull { key ->
+            if (key.length >= 7) runCatching { YearMonth.parse(key.substring(0, 7)) }.getOrNull() else null
+        }.toSet()
+        val recentTierMonths = CalendarRewardStore.getSnapshot(appCtx).recentDayTiers.keys
+            .mapTo(mutableSetOf()) { YearMonth.from(it) }
+        val sfDailyMonths = runCatching {
+            ItvDatabase.get(appCtx).shortformDao().all("demo-guest")
+                .mapNotNull { row ->
+                    if (row.localDate.length >= 7) runCatching { YearMonth.parse(row.localDate.substring(0, 7)) }.getOrNull() else null
+                }
+                .toSet()
+        }.getOrDefault(emptySet())
+
+        val candidateMonths = (0L..lookbackMonths).map { currentMonth.minusMonths(it) }
+        var sharedNightReport: NightReport? = null
+
+        for (ym in candidateMonths) {
+            val cached = getCachedMonth(ym, today, stampedDates)
+            if (cached != null) {
+                result[ym] = cached.tally.goldCount to cached.tally.silverCount
+                if (sharedNightReport == null && cached.nightReport != null) {
+                    sharedNightReport = cached.nightReport
+                }
+                continue
+            }
+            val mayHaveData = ym == currentMonth ||
+                ym == currentMonth.minusMonths(1) ||
+                ym in archivedMonths ||
+                ym in recentTierMonths ||
+                ym in sfDailyMonths
+            if (!mayHaveData) continue
+
+            if (sharedNightReport == null) {
+                sharedNightReport = runCatching { queryNightReport(appCtx, 45, finalizeActiveWake = true) }.getOrNull()
+            }
+            val todayRep = if (ym == currentMonth) {
+                runCatching { appCtx.queryUsageReport(1, today) }.getOrNull()
+            } else {
+                null
+            }
+            val loaded = runCatching {
+                loadMonth(
+                    context = appCtx,
+                    viewMonth = ym,
+                    todayReport = todayRep,
+                    existingNightReport = sharedNightReport,
+                    stampedDates = stampedDates,
+                    forceRefresh = false
+                )
+            }.getOrNull()
+            if (loaded != null) {
+                result[ym] = loaded.tally.goldCount to loaded.tally.silverCount
+            }
+        }
+        result
+    }
+
     suspend fun loadMonth(
         context: Context,
         viewMonth: YearMonth,
@@ -264,6 +341,7 @@ internal object CalendarHealthLoader {
         val nowTime = LocalTime.now(zone)
 
         val allDailyRecords = MonthlyUsageArchiveStore.getAllDailyRecords(appCtx)
+        val dismissStore = com.example.itv.infrastructure.coaching.DailyDismissStore.getInstance(appCtx)
         val db = ItvDatabase.get(appCtx)
 
         // 1. Shortform Room daily & hourly rows (for tracking start date + totals + late-night shortform hours)
@@ -347,7 +425,43 @@ internal object CalendarHealthLoader {
 
         val baselineBedtimeMin = globalEstimatedBedtimeMin ?: goalBedtimeMin
 
-        val activePhoneTotals = allDailyRecords.values.map { it.totalPhoneMs }.filter { it >= 10 * 60_000L }
+        // 5. Phone sessions & hourly distributions for the visible month (+ 1 day padding on both ends for sleep-cycle boundaries)
+        val monthStart = viewMonth.atDay(1)
+        val monthEnd = viewMonth.atEndOfMonth().coerceAtMost(today)
+        val earliestTargetDate = if (needsCrossMonthYesterday) yesterday else monthStart
+        var phoneSessionsByDate: Map<LocalDate, List<ShortformPersonalStatsStore.PhoneSessionRecord>> = emptyMap()
+        var hourlyBreakdownsByDate: Map<LocalDate, DailyHourlyBreakdown> = emptyMap()
+        if (!monthEnd.isBefore(today.minusDays(35))) {
+            val queryStartDate = earliestTargetDate.minusDays(1).coerceAtLeast(today.minusDays(36))
+            val startWall = AccountDataBoundaryStore.clampStartWallMs(
+                queryStartDate.atStartOfDay(zone).toInstant().toEpochMilli(),
+                boundaryMs
+            )
+            val endWall = monthEnd.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
+                .coerceAtMost(nowWallMs)
+            if (startWall < endWall) {
+                val events = runCatching {
+                    AndroidRecordSource(appCtx).events(startWall, endWall)
+                }.getOrDefault(emptyList())
+                if (events.isNotEmpty()) {
+                    phoneSessionsByDate = ShortformPersonalStatsStore.parsePhoneSessions(events).groupBy { it.date }
+                    hourlyBreakdownsByDate = calculateDailyHourlyBreakdowns(events, zone, startWall, endWall)
+                }
+            }
+        }
+
+        val mergedPhoneTotalsByDate = linkedMapOf<String, Long>()
+        allDailyRecords.forEach { (dateKey, rec) ->
+            if (rec.totalPhoneMs > 0L) mergedPhoneTotalsByDate[dateKey] = rec.totalPhoneMs
+        }
+        hourlyBreakdownsByDate.forEach { (d, breakdown) ->
+            val breakdownMs = (breakdown.totalMinutes * 60_000.0).toLong()
+            if (breakdownMs > 0L) {
+                val k = d.toString()
+                mergedPhoneTotalsByDate[k] = maxOf(mergedPhoneTotalsByDate[k] ?: 0L, breakdownMs)
+            }
+        }
+        val activePhoneTotals = mergedPhoneTotalsByDate.values.filter { it >= 10 * 60_000L }
         val baselinePhoneDailySampleDays = activePhoneTotals.size
         val baselinePhoneDailyMs = if (activePhoneTotals.isNotEmpty()) activePhoneTotals.average().toLong() else null
 
@@ -360,30 +474,6 @@ internal object CalendarHealthLoader {
             val totalMin = validSpmSessions.sumOf { it.durationMs } / 60_000.0
             if (totalMin > 0.0) totalSwipes / totalMin else null
         } else null
-
-        // 5. Phone sessions for the visible month (+ 1 day padding on both ends for sleep-cycle boundaries)
-        val monthStart = viewMonth.atDay(1)
-        val monthEnd = viewMonth.atEndOfMonth().coerceAtMost(today)
-        val earliestTargetDate = if (needsCrossMonthYesterday) yesterday else monthStart
-        val phoneSessionsByDate = if (!monthEnd.isBefore(today.minusDays(35))) {
-            val queryStartDate = earliestTargetDate.minusDays(1).coerceAtLeast(today.minusDays(36))
-            val startWall = AccountDataBoundaryStore.clampStartWallMs(
-                queryStartDate.atStartOfDay(zone).toInstant().toEpochMilli(),
-                boundaryMs
-            )
-            val endWall = monthEnd.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
-                .coerceAtMost(nowWallMs)
-            if (startWall < endWall) {
-                val events = runCatching {
-                    AndroidRecordSource(appCtx).events(startWall, endWall)
-                }.getOrDefault(emptyList())
-                ShortformPersonalStatsStore.parsePhoneSessions(events).groupBy { it.date }
-            } else {
-                emptyMap()
-            }
-        } else {
-            emptyMap()
-        }
 
         fun evaluateSingleDate(
             date: LocalDate,
@@ -524,8 +614,38 @@ internal object CalendarHealthLoader {
             }
             val phoneMaxSessionMs = validPhoneSessions.maxOrNull() ?: archiveRec?.phoneMaxSessionMs
 
+            // Hourly phone distribution buckets across [prevDate, date, nextDate]
+            // Uses live OS UsageEvents breakdown (identical engine to "시간대별 사용 분포"), falling back to archived hourlyMinutes.
+            val phoneHourBuckets = buildList {
+                for (d in listOf(prevDate, date, nextDate)) {
+                    val liveHourly = hourlyBreakdownsByDate[d]?.hourlyMinutes
+                    val hourly = if (liveHourly != null && liveHourly.size == 24 && liveHourly.any { it > 0.0 }) {
+                        liveHourly
+                    } else {
+                        allDailyRecords[d.toString()]?.hourlyPhoneMinutes?.takeIf { it.size == 24 }
+                    }
+                    if (hourly != null) {
+                        for (h in 0 until 24) {
+                            val mins = hourly[h]
+                            if (mins > 0.0) {
+                                add(HourlyUsageBucket(d, h, (mins * 60_000.0).toLong()))
+                            }
+                        }
+                    }
+                }
+            }
+            val breakdownCycleMs = if (phoneHourBuckets.isNotEmpty()) {
+                CalendarDayCyclePolicy.computeHourlyBucketsOverlapMs(
+                    buckets = phoneHourBuckets,
+                    window = cycleWindow,
+                    zone = zone
+                )
+            } else {
+                0L
+            }
+
             // Phone total ms (never mixes previous night's 00:00..wake usage into `date`)
-            val totalPhoneMs = when {
+            val rawTotalPhoneMs = when {
                 isDateToday -> {
                     val reportCycleMs = if (todayReport != null && todayReport.values.size == 24) {
                         (CalendarDayCyclePolicy.computeReportMinutesInWindow(
@@ -537,9 +657,11 @@ internal object CalendarHealthLoader {
                     } else {
                         0L
                     }
-                    maxOf(reportCycleMs, cyclePhoneSessionsSumMs)
+                    maxOf(reportCycleMs, breakdownCycleMs, cyclePhoneSessionsSumMs)
                 }
-                cyclePhoneSessionsSumMs > 0L -> cyclePhoneSessionsSumMs
+                breakdownCycleMs > 0L || cyclePhoneSessionsSumMs > 0L -> {
+                    maxOf(breakdownCycleMs, cyclePhoneSessionsSumMs)
+                }
                 archiveRec != null && archiveRec.totalPhoneMs > 0L -> archiveRec.totalPhoneMs
                 else -> 0L
             }
@@ -592,6 +714,9 @@ internal object CalendarHealthLoader {
                 maxOf(archiveRec?.shortformMs ?: 0L, sfMsFromDaily)
             }
 
+            // 스마트폰 총 사용량은 물리적으로 같은 수면 주기의 숏폼 사용량 이상이어야 함
+            val totalPhoneMs = maxOf(rawTotalPhoneMs, shortformMs)
+
             val swipesFromDaily = daySfDailyRows.sumOf { it.transitionCount }
             val swipesFromCycleSessions = cycleSfSessions.sumOf { it.swipes.toLong() }
             val shortformSwipes = if (hasGranularSfSources) {
@@ -613,7 +738,7 @@ internal object CalendarHealthLoader {
                 (firstTrackedDate != null && !date.isBefore(firstTrackedDate))
 
             val sfAvgSessionMs = if (cycleSfSessions.isNotEmpty()) {
-                ShortformPersonalStatsStore.calculateRepresentativeSessionMs(cycleSfSessions)
+                ShortformPersonalStatsStore.calculateAverageSessionMs(cycleSfSessions)
                     .takeIf { it > 0L }
             } else {
                 null
@@ -689,6 +814,7 @@ internal object CalendarHealthLoader {
                     isDateFinalized = isFinalized,
                     windows = preSleepWeightedWindows,
                     candidateSessions = candidatePhoneSessions,
+                    phoneHourBuckets = phoneHourBuckets,
                     todayReport = todayReport
                 )
             }
@@ -732,6 +858,7 @@ internal object CalendarHealthLoader {
             val isRestDay = archiveRec?.dayType == "REST_DAY" ||
                 date.dayOfWeek == DayOfWeek.SATURDAY ||
                 date.dayOfWeek == DayOfWeek.SUNDAY
+            val dismissStatus = dismissStore.getStatus(date)
 
             val ctx = DailyHealthContext(
                 date = date,
@@ -766,7 +893,9 @@ internal object CalendarHealthLoader {
                 } else null,
                 baselinePhoneDailyMs = baselinePhoneDailyMs,
                 baselinePhoneDailySampleDays = baselinePhoneDailySampleDays,
-                isRestDay = isRestDay
+                isRestDay = isRestDay,
+                dismissPenaltyPoints = dismissStatus.totalPenaltyPoints,
+                penalizedDismissCount = dismissStatus.penalizedDismissCount
             )
 
             val assessment = DailyHealthEvaluator.evaluate(ctx)
@@ -832,6 +961,24 @@ internal object CalendarHealthLoader {
             }
         }
 
+        // 6.6 Keep persisted recentDayTiers synchronized for already-stamped finalized dates
+        // so streak / friend-profile / cross-month calculations stay consistent with recalculated stamps.
+        assessments.forEach { (date, assessment) ->
+            if (date.toString() in stampedDates &&
+                assessment.tier != DailyHealthTier.NO_DATA &&
+                assessment.tier != DailyHealthTier.IN_PROGRESS
+            ) {
+                runCatching {
+                    CalendarRewardStore.recordFinalizedStampTier(
+                        context = appCtx,
+                        date = date,
+                        tier = assessment.tier,
+                        today = today
+                    )
+                }
+            }
+        }
+
         // 7. Compute monthly medal & warning tally
         val finalValues = assessments.values.filter {
             it.tier != DailyHealthTier.NO_DATA && it.tier != DailyHealthTier.IN_PROGRESS
@@ -877,6 +1024,7 @@ internal object CalendarHealthLoader {
         isDateFinalized: Boolean,
         windows: PreSleepWeightedWindows?,
         candidateSessions: List<ShortformPersonalStatsStore.PhoneSessionRecord>,
+        phoneHourBuckets: List<HourlyUsageBucket>,
         todayReport: Report?
     ): WeightedPreSleepUsage? {
         val w = windows ?: return null
@@ -885,6 +1033,14 @@ internal object CalendarHealthLoader {
             return CalendarDayCyclePolicy.computeWeightedIntervalsUsage(
                 intervals = candidateSessions.map { it.startWallMs to it.endWallMs },
                 windows = w
+            )
+        }
+
+        if (phoneHourBuckets.isNotEmpty()) {
+            return CalendarDayCyclePolicy.computeWeightedHourlyBucketsUsage(
+                buckets = phoneHourBuckets,
+                windows = w,
+                zone = zone
             )
         }
 
