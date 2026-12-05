@@ -14,10 +14,15 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.itv.presentation.coaching.CoachingAutoStart
+import com.example.itv.presentation.coaching.CoachingMonitorService
 
 class VideoStudioActivity : ComponentActivity() {
+    private var resumeCoaching = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        resumeCoaching = savedInstanceState?.getBoolean("resumeCoaching") == true
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Pine, surface = Paper, background = Paper)) {
@@ -29,6 +34,19 @@ class VideoStudioActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         VideoCueService.connected?.clear()
+        restoreCoaching()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("resumeCoaching", resumeCoaching)
+    }
+
+    private fun restoreCoaching() {
+        if (resumeCoaching) {
+            resumeCoaching = false
+            CoachingAutoStart.sync(this)
+        }
     }
 
     @Composable
@@ -52,12 +70,18 @@ class VideoStudioActivity : ComponentActivity() {
             if (cue != null && service == null) { prompt = "permission"; return }
             if (cue != null) service?.arm(targetPackage, cue) else service?.clear()
             try {
+                // Only the simulated decision should appear during this external take.
+                if (CoachingAutoStart.enabled(this)) {
+                    resumeCoaching = stopService(Intent(this, CoachingMonitorService::class.java))
+                }
                 startActivity(intent)
             } catch (_: ActivityNotFoundException) {
                 service?.clear()
+                restoreCoaching()
                 prompt = "missing"
             } catch (_: SecurityException) {
                 service?.clear()
+                restoreCoaching()
                 prompt = "missing"
             }
         }

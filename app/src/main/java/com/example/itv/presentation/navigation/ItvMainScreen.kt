@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.itv.MainActivity
+import com.example.itv.video.VideoStudioActivity
 import com.example.itv.presentation.auth.AccountSettingsScreen
 import com.example.itv.presentation.coaching.CoachingMonitorService
 import com.example.itv.presentation.coaching.CoachingNotificationChoiceDialog
@@ -600,6 +601,9 @@ fun ItvMainScreen(
                     HomeMailboxTopBarButton(
                         onClick = { mailboxOpen = true }
                     )
+                    TextButton(onClick = { context.startActivity(Intent(context, VideoStudioActivity::class.java)) }) {
+                        Text("시연", fontWeight = FontWeight.Bold, color = ItvGreen)
+                    }
 
                     // 홈 화면 중앙: 실시간 플로팅 HUD 버튼 (접근성 + 다른 앱 위에 표시 둘 다 켜져야 활성화)
                     var hasHudPermissions by remember {
