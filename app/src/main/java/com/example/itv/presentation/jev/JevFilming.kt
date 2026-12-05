@@ -16,8 +16,6 @@ import com.example.itv.presentation.coaching.CoachingAutoStart
 import com.example.itv.presentation.coaching.CoachingMonitorService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import java.time.LocalDate
-import java.time.ZoneId
 import java.util.UUID
 
 internal enum class FilmTarget(val label: String, val pkg: String, val url: String) {
@@ -58,7 +56,8 @@ internal fun BuiltInterventionTestContext.filmingInput(
         sessionId = UUID.randomUUID().toString(), packageName = target.pkg, appCategory = "SHORTFORM",
         youtubeWatchMode = if (target == FilmTarget.SHORTS) "SHORTS" else null,
         activityPhase = when { calling -> "IN_CALL"; writing -> "WRITING_COMMENT"; else -> "BROWSING" },
-        observedAt = LocalDate.now().atTime(simulatedLocalTime).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        // Relay freshness is measured from capture. Bedtime offsets retain the simulated clock.
+        observedAt = System.currentTimeMillis()
     )
     val reasons = InterventionReasonResolver.resolveReasons(true, frozen, frozen.continuousMs, ambient,
         target.label, simulatedLocalTime, categoryDurationsMs)

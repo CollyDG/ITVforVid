@@ -42,6 +42,18 @@ class JevFilmingTest {
         assertNull(take.holdReason(cutoff))
         assertNull(take.holdReason(1.0))
     }
+    @Test fun bothButtonsTimestampAtCaptureEvenWhenTheSceneWasPreparedEarlier() {
+        val oldScene = built.copy(jevContext = built.jevContext.copy(observedAt = 1L),
+            simulatedLocalTime = java.time.LocalTime.now().plusHours(8))
+        for (target in FilmTarget.entries) {
+            val start = System.currentTimeMillis()
+            val request = oldScene.filmingInput(target, target.pkg, JevSettings(), false, false,
+                CharacterIntensity.NORMAL, CoachingTone.SOFT).context
+            assertTrue(request.observedAt in start..System.currentTimeMillis())
+            assertEquals(oldScene.jevContext.bedtimeDistanceMinutes, request.bedtimeDistanceMinutes)
+            assertEquals(35, request.bedtimePassedMinutes)
+        }
+    }
     @Test fun protectedSituationsStillHaveARequestContextAndHoldEvenAtOneHundredPercent() {
         val writing = run(FilmTarget.REELS, writing = true)
         val calling = run(FilmTarget.SHORTS, calling = true)
