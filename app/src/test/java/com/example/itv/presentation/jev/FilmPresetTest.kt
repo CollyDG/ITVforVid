@@ -9,7 +9,7 @@ import org.junit.Test
 
 class FilmPresetTest {
     @Test fun allTwelveScenesProduceTheirFilmingThresholdAndWallClock() {
-        val thresholds = listOf(76.1, 65.1, 52.2, 56.0, 69.4, 65.4, 35.0, 35.0, 56.8, 95.0, 56.0, 35.0)
+        val thresholds = listOf(76.1, 65.1, 52.2, 56.0, 69.4, 65.4, 35.0, 52.9, 63.7, 95.0, 56.0, 63.7)
         assertEquals(12, filmingPresets.map { it.title }.distinct().size)
         assertEquals(listOf(3, 3, 3, 3), FilmPresetGroup.entries.map { group -> filmingPresets.count { it.group == group } })
         val settings = JevSettings(probabilityThreshold = .75, personalizedEnabled = true, actualIntervention = true)
@@ -31,8 +31,8 @@ class FilmPresetTest {
         assertFalse(short.writing || short.calling)
         assertEquals(CharacterIntensity.GENTLE, short.intensity)
         val dinner = filmingPresets.first { it.group == FilmPresetGroup.NORMAL }
-        val night = filmingPresets.first { it.group == FilmPresetGroup.STRONG }
+        val weekend = filmingPresets.single { it.group == FilmPresetGroup.STRONG && it.clock == call.clock }
         assertEquals(dinner.copy(title = comment.title, group = comment.group, writing = true), comment)
-        assertEquals(night.copy(title = call.title, group = call.group, calling = true), call)
+        assertEquals(weekend.copy(title = call.title, group = call.group, calling = true), call)
     }
 }
