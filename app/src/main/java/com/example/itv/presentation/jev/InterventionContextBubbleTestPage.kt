@@ -580,6 +580,16 @@ internal fun InterventionContextBubbleTestPage(
 
     // -------------------------------------------------------------------------
     if (onFilmingConnection != null) {
+        FilmScenePresets { scene ->
+            val minutes = scene.minutes
+            applyPreset(
+                shorts = minutes.youtubeShorts, reels = minutes.instaReels, feed = minutes.feedSns,
+                game = minutes.game, longform = minutes.youtubeLongform, web = minutes.webGeneral,
+                doc = minutes.docMessenger, lux = scene.lux.toFloat(), brightness = scene.brightness,
+                offsetMin = scene.bedtimeOffset, avgOn = scene.average > 0, avgMin = scene.average.takeIf { it > 0 } ?: 15,
+                spm = scene.swipesPerMinute, swipes = scene.swipes, chain = scene.longformChain, returns = scene.reentries
+            )
+        }
         FilmLaunchControls(vm, s, built, selectedTone, busy, onFilmingConnection,
             numbers = listOf(
                 FilmNumber("쇼츠 시청 (분)", ytShortsMin, 0..360) { ytShortsMin = it },
