@@ -12,12 +12,14 @@ class FilmPresetTest {
         val thresholds = listOf(76.1, 65.1, 52.2, 56.0, 69.4, 65.4, 35.0, 52.9, 63.7, 95.0, 56.0, 63.7)
         assertEquals(12, filmingPresets.map { it.title }.distinct().size)
         assertEquals(listOf(3, 3, 3, 3), FilmPresetGroup.entries.map { group -> filmingPresets.count { it.group == group } })
+        assertEquals(12, filmingPresets.map { it.description }.distinct().size)
         val settings = JevSettings(probabilityThreshold = .75, personalizedEnabled = true, actualIntervention = true)
         filmingPresets.zip(thresholds).forEach { (p, threshold) ->
             val built = InterventionContextTestBuilder.build(CategoryMinutesInput(p.shortsMinutes, p.reelsMinutes),
                 lux = p.lux.toFloat(), screenBrightness = p.brightness, baseBedtimeHour = 0, baseBedtimeMinute = 0,
                 bedtimeOffsetMinutes = p.bedtimeOffset, personalAvgSessionMinutes = p.averageMinutes,
                 effectiveSpm1m = p.swipesPerMinute.toDouble(), shortformSwipeCount = p.totalSwipes, returns10m = p.returns)
+            assertTrue(p.title, "${p.watchMinutes}분" in p.description)
             assertEquals(p.title, p.clock, built.simulatedLocalTime)
             assertEquals(p.target.pkg, built.jevContext.packageName)
             val take = built.filmingInput(p.target, p.target.pkg, settings, p.writing, p.calling, p.intensity, CoachingTone.SOFT)
@@ -35,7 +37,7 @@ class FilmPresetTest {
         assertEquals(CharacterIntensity.GENTLE, short.intensity)
         val dinner = filmingPresets.first { it.group == FilmPresetGroup.NORMAL }
         val weekend = filmingPresets.single { it.group == FilmPresetGroup.STRONG && it.clock == call.clock }
-        assertEquals(dinner.copy(title = comment.title, group = comment.group, writing = true), comment)
-        assertEquals(weekend.copy(title = call.title, group = call.group, calling = true), call)
+        assertEquals(dinner.copy(title = comment.title, description = comment.description, group = comment.group, writing = true), comment)
+        assertEquals(weekend.copy(title = call.title, description = call.description, group = call.group, calling = true), call)
     }
 }

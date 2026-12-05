@@ -43,6 +43,7 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
             Text(lastPreset?.let { "최근 적용 · ${it.group.label} · ${it.title}" } ?: "촬영 상황 선택 (12개)")
         }
         lastPreset?.let {
+            Text(it.description, style = MaterialTheme.typography.bodyLarge)
             Text("${it.target.label} · ${built.simulatedLocalTime} · 강도 ${intensity.title}",
                 style = MaterialTheme.typography.labelLarge)
         }
