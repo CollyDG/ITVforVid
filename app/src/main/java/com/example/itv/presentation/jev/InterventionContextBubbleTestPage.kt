@@ -361,7 +361,7 @@ internal object InterventionContextTestBuilder {
 @Composable
 internal fun InterventionContextBubbleTestPage(
     vm: JevTestViewModel,
-    s: JevSettings,
+    savedSettings: JevSettings,
     busy: Boolean,
     onConnection: () -> Unit
 ) {
@@ -377,6 +377,16 @@ internal fun InterventionContextBubbleTestPage(
     val liveSnap by tracker.snapshot.collectAsState()
     val configured by vm.store.tokenConfigured.collectAsState()
     val evalResult by vm.contextBubbleResult.collectAsState()
+
+    var lastFilmTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    val lastFilm = filmingPresets.firstOrNull { it.title == lastFilmTitle }
+    var filmBase by rememberSaveable(savedSettings.probabilityThreshold) {
+        mutableStateOf(com.example.itv.domain.jev.JevPercentFormat.formatRatioPct(savedSettings.probabilityThreshold))
+    }
+    val s = if (lastFilm == null) savedSettings else savedSettings.copy(
+        probabilityThreshold = filmBase.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }?.div(100.0) ?: 0.75,
+        personalizedEnabled = true
+    )
 
     // 1. 카테고리별 사용 시간 (분)
     var ytShortsMin by rememberSaveable { mutableIntStateOf(0) }
@@ -524,6 +534,7 @@ internal fun InterventionContextBubbleTestPage(
         chain: Int = 0,
         returns: Int = 0
     ) {
+        lastFilmTitle = null
         ytShortsMin = shorts
         igReelsMin = reels
         feedSnsMin = feed
@@ -579,7 +590,19 @@ internal fun InterventionContextBubbleTestPage(
     }
 
     // -------------------------------------------------------------------------
-    FilmLaunchControls(vm, s, built, selectedIntensity, selectedTone, busy, onConnection, listOf(
+    FilmLaunchControls(vm, s, built, selectedIntensity, selectedTone, busy, onConnection,
+        base = filmBase, setBase = { filmBase = it }, lastPreset = lastFilm, applyScene = { preset ->
+            applyPreset(shorts = preset.shortsMinutes, reels = preset.reelsMinutes,
+                lux = preset.lux.toFloat(), brightness = preset.brightness, offsetMin = preset.bedtimeOffset,
+                avgOn = true, avgMin = preset.averageMinutes, spm = preset.swipesPerMinute,
+                swipes = preset.totalSwipes, returns = preset.returns)
+            initializedFromLive = true
+            baseBedtimeHour = 0
+            baseBedtimeMinute = 0
+            previewIntensityOrdinal = preset.intensity.ordinal
+            filmBase = "75"
+            lastFilmTitle = preset.title
+        }, numbers = listOf(
         FilmNumber("쇼츠 시청 (분)", ytShortsMin, 0..360) { ytShortsMin = it },
         FilmNumber("릴스 시청 (분)", igReelsMin, 0..360) { igReelsMin = it },
         FilmNumber("최근 10분 재진입 (회)", returns10m, 0..20) { returns10m = it },
@@ -833,7 +856,7 @@ internal fun InterventionContextBubbleTestPage(
             // Jev 확률 평가 버튼 + 결과 배지
             val canEvaluateJev = !busy && configured && s.collectionConsent && minutesInput.totalRawMinutes > 0
             OutlinedButton(
-                onClick = { vm.evaluateContextBubble(built.jevContext, built.summaryTag) },
+                onClick = { vm.evaluateContextBubble(built.jevContext, built.summaryTag, s) },
                 enabled = canEvaluateJev,
                 modifier = Modifier.fillMaxWidth().height(38.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)

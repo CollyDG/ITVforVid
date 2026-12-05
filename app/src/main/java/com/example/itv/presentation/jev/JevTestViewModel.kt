@@ -446,8 +446,7 @@ class JevTestViewModel(app: Application): AndroidViewModel(app) {
     fun feedback(id: String,score: Int?) = action { repository.feedback(id,score);message.value="평가 저장 완료 · 서버 전송 대기열에 등록했습니다." }
     fun retryUploads() = action { store.dao.retry();repository.flush();message.value="전송 재시도 완료 · 남은 대기 건수를 확인해 주세요." }
 
-    fun evaluateContextBubble(context: JevContext, summaryTag: String) = action {
-        val settings = store.settings.value
+    fun evaluateContextBubble(context: JevContext, summaryTag: String, settings: JevSettings) = action {
         val effThreshold = JevCandidatePolicy.effectiveThreshold(settings, context)
         val (trial, probability) = repository.evaluate(context, settings, "MANUAL", "CONTEXT_BUBBLE_TEST")
         contextBubbleResult.value = ContextBubbleEvalResult(

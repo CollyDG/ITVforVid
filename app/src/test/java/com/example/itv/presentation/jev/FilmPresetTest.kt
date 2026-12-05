@@ -1,0 +1,38 @@
+package com.example.itv.presentation.jev
+
+import com.example.itv.domain.coaching.CharacterIntensity
+import com.example.itv.domain.coaching.CoachingTone
+import com.example.itv.domain.jev.JevCandidatePolicy
+import com.example.itv.domain.jev.JevSettings
+import org.junit.Assert.*
+import org.junit.Test
+
+class FilmPresetTest {
+    @Test fun allTwelveScenesProduceTheirFilmingThresholdAndWallClock() {
+        val thresholds = listOf(76.1, 65.1, 52.2, 56.0, 69.4, 65.4, 35.0, 35.0, 56.8, 95.0, 56.0, 35.0)
+        assertEquals(12, filmingPresets.map { it.title }.distinct().size)
+        assertEquals(listOf(3, 3, 3, 3), FilmPresetGroup.entries.map { group -> filmingPresets.count { it.group == group } })
+        val settings = JevSettings(probabilityThreshold = .75, personalizedEnabled = true, actualIntervention = true)
+        filmingPresets.zip(thresholds).forEach { (p, threshold) ->
+            val built = InterventionContextTestBuilder.build(CategoryMinutesInput(p.shortsMinutes, p.reelsMinutes),
+                lux = p.lux.toFloat(), screenBrightness = p.brightness, baseBedtimeHour = 0, baseBedtimeMinute = 0,
+                bedtimeOffsetMinutes = p.bedtimeOffset, personalAvgSessionMinutes = p.averageMinutes,
+                effectiveSpm1m = p.swipesPerMinute.toDouble(), shortformSwipeCount = p.totalSwipes, returns10m = p.returns)
+            assertEquals(p.title, p.clock, built.simulatedLocalTime)
+            assertEquals(p.target.pkg, built.jevContext.packageName)
+            val take = built.filmingInput(p.target, p.target.pkg, settings, p.writing, p.calling, p.intensity, CoachingTone.SOFT)
+            assertEquals(p.title, threshold, JevCandidatePolicy.effectiveThreshold(settings, take.context) * 100, .00001)
+            assertEquals(p.watchMinutes * 60_000L, take.context.continuousMs)
+        }
+    }
+
+    @Test fun protectedScenesKeepTheMatchingIntensityAndChangeOnlyTheProtectiveToggle() {
+        val (short, comment, call) = filmingPresets.filter { it.group == FilmPresetGroup.NONE }
+        assertFalse(short.writing || short.calling)
+        assertEquals(CharacterIntensity.GENTLE, short.intensity)
+        val dinner = filmingPresets.first { it.group == FilmPresetGroup.NORMAL }
+        val night = filmingPresets.first { it.group == FilmPresetGroup.STRONG }
+        assertEquals(dinner.copy(title = comment.title, group = comment.group, writing = true), comment)
+        assertEquals(night.copy(title = call.title, group = call.group, calling = true), call)
+    }
+}
