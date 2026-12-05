@@ -23,6 +23,9 @@ class FilmPresetTest {
             val take = built.filmingInput(p.target, p.target.pkg, settings, p.writing, p.calling, p.intensity, CoachingTone.SOFT)
             assertEquals(p.title, threshold, JevCandidatePolicy.effectiveThreshold(settings, take.context) * 100, .00001)
             assertEquals(p.watchMinutes * 60_000L, take.context.continuousMs)
+            assertEquals(p.swipesPerMinute.toDouble(), take.context.effectiveSpm1m!!, 0.0)
+            assertEquals(p.totalSwipes, take.context.shortformSwipeCount)
+            assertNull(p.title, take.context.effectiveSessionSpm)
         }
     }
 

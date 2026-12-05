@@ -49,7 +49,7 @@ internal val filmingPresets: List<FilmPreset> = buildList {
         FilmTarget.SHORTS, LocalTime.of(23, 35), watchMinutes = 16, averageMinutes = 12, returns = 0,
         swipesPerMinute = 4, totalSwipes = 20, lux = 3, brightness = 95))
     add(afterDinner)
-    add(FilmPreset("도서관에서 과제하다 쉬는 틈마다 쇼츠", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,
+    add(FilmPreset("도서관 휴식 중 과제 알림을 잠깐 확인하고 다시 쇼츠", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,
         FilmTarget.SHORTS, LocalTime.of(15, 30), watchMinutes = 24, averageMinutes = 10, returns = 2,
         swipesPerMinute = 8, totalSwipes = 38, lux = 300, brightness = 165))
     add(FilmPreset("귀가 지하철에서 경기 하이라이트", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,

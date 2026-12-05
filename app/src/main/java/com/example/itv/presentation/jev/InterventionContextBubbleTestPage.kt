@@ -303,7 +303,7 @@ internal object InterventionContextTestBuilder {
             personalAvgSessionMinutes = avgMinDouble,
             sessionVsAvgRatio = sessionRatio,
             effectiveSpm1m = spm,
-            effectiveSessionSpm = spm,
+            // The editor has a last-minute rate and a raw swipe count, but no session-wide effective count.
             swipeAccel1m = spm?.let { swipeAccel },
             fastSwipeStreak = fastSwipeStreak,
             swipeOverheated = swipeOverheated,
