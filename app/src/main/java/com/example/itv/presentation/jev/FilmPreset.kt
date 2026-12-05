@@ -54,19 +54,19 @@ internal val filmingPresets: List<FilmPreset> = buildList {
         FilmTarget.REELS, LocalTime.of(18, 40), watchMinutes = 20, averageMinutes = 12, returns = 0,
         swipesPerMinute = 5, totalSwipes = 28, lux = 120, brightness = 125,
         description = "집에 가는 버스에서 자리에 앉아 릴스를 켰습니다. 마음에 드는 영상은 끝까지 보고 다음 영상으로 넘기다 보니, 내릴 정류장을 기다리는 동안 20분이 지났습니다."))
-    add(FilmPreset("취침 알람을 맞춘 뒤 동물 쇼츠", FilmPresetGroup.GENTLE, CharacterIntensity.GENTLE,
+    add(FilmPreset("잠들기 전 알람을 맞추고 쇼츠 보기", FilmPresetGroup.GENTLE, CharacterIntensity.GENTLE,
         FilmTarget.SHORTS, LocalTime.of(23, 35), watchMinutes = 16, averageMinutes = 12, returns = 0,
         swipesPerMinute = 4, totalSwipes = 20, lux = 3, brightness = 95,
-        description = "침대에서 내일 아침 알람을 맞추고 불을 끈 뒤, 잠깐 동물 쇼츠를 켰습니다. 16분째 영상을 보고 있는 지금은 밤 11시 35분으로, 평소 잘 시간까지 25분 남았습니다."))
+        description = "침대에서 내일 아침 알람을 맞추고 불을 끈 뒤, 잠깐 쇼츠를 켰습니다. 16분째 영상을 보고 있는 지금은 밤 11시 35분으로, 평소 잘 시간까지 25분 남았습니다."))
     add(afterDinner)
     add(FilmPreset("도서관 휴식 중 과제 알림을 잠깐 확인하고 다시 쇼츠", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,
         FilmTarget.SHORTS, LocalTime.of(15, 30), watchMinutes = 24, averageMinutes = 10, returns = 2,
         swipesPerMinute = 8, totalSwipes = 38, lux = 300, brightness = 165,
         description = "도서관에서 공부하다 잠시 쉬려고 쇼츠를 켜서 지금까지 24분 봤습니다. 최근 10분 동안 과제 알림이 올 때마다 내용을 잠깐 확인하고 보던 쇼츠로 돌아온 게 두 번입니다."))
-    add(FilmPreset("귀가 지하철에서 경기 하이라이트", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,
+    add(FilmPreset("집에 가는 지하철에서 평소보다 오래 쇼츠 보기", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,
         FilmTarget.SHORTS, LocalTime.of(19, 10), watchMinutes = 25, averageMinutes = 15, returns = 0,
         swipesPerMinute = 7, totalSwipes = 35, lux = 180, brightness = 140,
-        description = "집에 가는 지하철에서 응원팀 골 장면을 보려고 쇼츠를 켰습니다. 하이라이트가 끝난 뒤에도 추천 영상을 계속 보다 보니 평소 15분보다 긴 25분을 봤습니다."))
+        description = "집에 가는 지하철에서 몇 정거장만 볼 생각으로 쇼츠를 켰습니다. 평소에는 15분쯤 보고 끄는데, 오늘은 영상을 하나씩 넘기다 보니 25분이 지났습니다."))
     add(lateNight)
     add(FilmPreset("저녁에 친구와 채팅하며 릴스 주고받기", FilmPresetGroup.STRONG, CharacterIntensity.STRONG,
         FilmTarget.REELS, LocalTime.of(21, 40), watchMinutes = 32, averageMinutes = 10, returns = 2,
