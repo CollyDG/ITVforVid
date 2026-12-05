@@ -83,6 +83,13 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 
 class JevTestActivity: ComponentActivity() {
+    companion object { const val OPEN_CONTEXT_EDITOR = "open_context_editor" }
+
+    override fun onResume() {
+        super.onResume()
+        JevFilming.finish(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if(!JevFeature.available()) { finish();return }
@@ -90,20 +97,20 @@ class JevTestActivity: ComponentActivity() {
         val vm=ViewModelProvider(this)[JevTestViewModel::class.java]
         setContent {
             ITVTheme { ItvVisualTheme {
-                Scaffold { padding -> JevTestScreen(vm,{finish()},Modifier.padding(padding)) }
+                Scaffold { padding -> JevTestScreen(vm,{finish()},Modifier.padding(padding), intent.getBooleanExtra(OPEN_CONTEXT_EDITOR, false)) }
             } }
         }
     }
 }
 @Composable
-private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifier) {
+private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifier, openContext: Boolean) {
     val context = LocalContext.current
     val s by vm.store.settings.collectAsState()
     val initialized by vm.store.initialized.collectAsState()
     val busy by vm.busy.collectAsState()
     val message by vm.message.collectAsState()
     val notice by vm.store.notice.collectAsState()
-    var page by rememberSaveable { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableIntStateOf(if (openContext) 6 else 0) }
     val holder=rememberSaveableStateHolder()
     var previewStampRitual by remember { mutableStateOf<StampRitualRequest?>(null) }
     var previewChestRequest by remember { mutableStateOf<ChestOpeningRequest?>(null) }
@@ -150,7 +157,7 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                         3 -> ObservationTestPage(vm,busy)
                         4 -> ProbabilityAdjustmentTablePage()
                         5 -> CategoryProbabilityTestPage(vm,s,busy)
-                        6 -> InterventionContextBubbleTestPage(vm,s,busy)
+                        6 -> InterventionContextBubbleTestPage(vm,s,busy, onConnection = { page = 0 })
                         else -> CalendarRewardPreviewTestPage(
                             onLaunchStampPreview = { previewStampRitual = it },
                             onLaunchChestPreview = { previewChestRequest = it },

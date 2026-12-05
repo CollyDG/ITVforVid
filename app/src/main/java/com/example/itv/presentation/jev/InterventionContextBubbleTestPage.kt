@@ -211,7 +211,7 @@ internal object InterventionContextTestBuilder {
         val activeCategory = minutes.dominantCategory(foregroundOverride)
         val clampedHour = baseBedtimeHour.coerceIn(0, 23)
         val clampedMinute = baseBedtimeMinute.coerceIn(0, 59)
-        val clampedOffset = bedtimeOffsetMinutes.coerceIn(-480, 240)
+        val clampedOffset = bedtimeOffsetMinutes.coerceIn(-720, 720)
         val clampedLux = lux.coerceIn(0f, 1000f)
         val clampedBrightness = screenBrightness.coerceIn(0, 255)
 
@@ -362,7 +362,8 @@ internal object InterventionContextTestBuilder {
 internal fun InterventionContextBubbleTestPage(
     vm: JevTestViewModel,
     s: JevSettings,
-    busy: Boolean
+    busy: Boolean,
+    onConnection: () -> Unit
 ) {
     val context = LocalContext.current
     val tracker = remember { LightAndBrightnessTracker.getInstance(context) }
@@ -578,6 +579,20 @@ internal fun InterventionContextBubbleTestPage(
     }
 
     // -------------------------------------------------------------------------
+    FilmLaunchControls(vm, s, built, selectedIntensity, selectedTone, busy, onConnection, listOf(
+        FilmNumber("쇼츠 시청 (분)", ytShortsMin, 0..360) { ytShortsMin = it },
+        FilmNumber("릴스 시청 (분)", igReelsMin, 0..360) { igReelsMin = it },
+        FilmNumber("최근 10분 재진입 (회)", returns10m, 0..20) { returns10m = it },
+        FilmNumber("최근 1분 스와이프 (회)", effectiveSpm, 0..60) { effectiveSpm = it },
+        FilmNumber("누적 스와이프 (회)", shortformSwipes, 0..200) { shortformSwipes = it },
+        FilmNumber("평소 세션 (분, 0은 미지정)", if (personalAvgEnabled) personalAvgMin else 0, 0..360) {
+            personalAvgEnabled = it > 0
+            if (it > 0) personalAvgMin = it
+        },
+        FilmNumber("주변 조도 (lx)", luxValue.roundToInt(), 0..1000) { luxValue = it.toFloat() },
+        FilmNumber("화면 밝기", brightnessValue, 0..255) { brightnessValue = it }
+    ))
+
     // 0. 빠른 프리셋 1줄
     // -------------------------------------------------------------------------
     Row(
@@ -972,7 +987,7 @@ internal fun InterventionContextBubbleTestPage(
                             baseBedtimeHour = liveSnap.estimatedBedtimeHour!!
                             baseBedtimeMinute = liveSnap.estimatedBedtimeMinute!!
                         }
-                        liveSnap.bedtimeDistanceMinutes?.let { bedtimeOffsetMin = it.coerceIn(-480, 240) }
+                        liveSnap.bedtimeDistanceMinutes?.let { bedtimeOffsetMin = it.coerceIn(-720, 720) }
                         Toast.makeText(context, "기기 실측 조도·추정 취침을 불러왔습니다.", Toast.LENGTH_SHORT).show()
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -1079,10 +1094,26 @@ internal fun InterventionContextBubbleTestPage(
                         }
                     }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        android.app.TimePickerDialog(context, { _, h, m ->
+                            initializedFromLive = true
+                            baseBedtimeHour = h
+                            baseBedtimeMinute = m
+                        }, baseBedtimeHour, baseBedtimeMinute, true).show()
+                    }) { Text("취침 시각 지정") }
+                    OutlinedButton(onClick = {
+                        android.app.TimePickerDialog(context, { _, h, m ->
+                            initializedFromLive = true
+                            bedtimeOffsetMin = com.example.itv.domain.sleep.SleepWakeCyclePolicy.circularMinuteDiff(
+                                h * 60 + m, baseBedtimeHour * 60 + baseBedtimeMinute)
+                        }, built.simulatedLocalTime.hour, built.simulatedLocalTime.minute, true).show()
+                    }) { Text("현재 시각 지정") }
+                }
                 Slider(
-                    value = bedtimeOffsetMin.toFloat().coerceIn(-480f, 240f),
+                    value = bedtimeOffsetMin.toFloat().coerceIn(-720f, 720f),
                     onValueChange = { bedtimeOffsetMin = (it / 5f).roundToInt() * 5 },
-                    valueRange = -480f..240f
+                    valueRange = -720f..720f
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1090,7 +1121,7 @@ internal fun InterventionContextBubbleTestPage(
                 ) {
                     listOf(-60 to "-60", -15 to "-15", 0 to "0분", 15 to "+15", 60 to "+60").forEach { (delta, text) ->
                         OutlinedButton(
-                            onClick = { bedtimeOffsetMin = if (delta == 0) 0 else (bedtimeOffsetMin + delta).coerceIn(-480, 240) },
+                            onClick = { bedtimeOffsetMin = if (delta == 0) 0 else (bedtimeOffsetMin + delta).coerceIn(-720, 720) },
                             modifier = Modifier.weight(1f).height(30.dp),
                             contentPadding = PaddingValues(0.dp)
                         ) {

@@ -601,8 +601,10 @@ fun ItvMainScreen(
                     HomeMailboxTopBarButton(
                         onClick = { mailboxOpen = true }
                     )
-                    TextButton(onClick = { context.startActivity(Intent(context, VideoStudioActivity::class.java)) }) {
-                        Text("시연", fontWeight = FontWeight.Bold, color = ItvGreen)
+                    if (com.example.itv.infrastructure.jev.JevFeature.available()) {
+                        TextButton(onClick = { context.startActivity(Intent(context, VideoStudioActivity::class.java)) }) {
+                            Text("시연", fontWeight = FontWeight.Bold, color = ItvGreen)
+                        }
                     }
 
                     // 홈 화면 중앙: 실시간 플로팅 HUD 버튼 (접근성 + 다른 앱 위에 표시 둘 다 켜져야 활성화)
