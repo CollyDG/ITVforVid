@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -36,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -64,6 +66,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.itv.domain.auth.AuthProvider
 import com.example.itv.domain.auth.UserProfile
 import com.example.itv.domain.records.DailyHealthTier
+import com.example.itv.domain.reward.LevelProfileFrame
+import com.example.itv.domain.reward.LevelRewardPolicy
 import com.example.itv.domain.social.FriendActivityCategory
 import com.example.itv.domain.social.FriendActivityPresence
 import com.example.itv.domain.social.FriendRequestItem
@@ -73,6 +77,8 @@ import com.example.itv.domain.social.FriendStreakPolicy
 import com.example.itv.domain.social.FriendStreakViewItem
 import com.example.itv.domain.social.FriendshipRecord
 import com.example.itv.domain.social.PublicFriendProfile
+import com.example.itv.infrastructure.reward.LevelRewardStore
+import com.example.itv.infrastructure.reward.UserRewardStore
 import com.example.itv.infrastructure.social.FriendStreakRepository
 import java.time.LocalDate
 import com.example.itv.presentation.components.ItvCardSurface
@@ -83,7 +89,10 @@ import com.example.itv.presentation.components.ItvInsetSurface
 import com.example.itv.presentation.components.ItvLine
 import com.example.itv.presentation.components.ItvTactileButton
 import com.example.itv.presentation.components.ItvTactileCard
+import com.example.itv.presentation.components.ItvTactileDialog
 import com.example.itv.presentation.components.LocalDarkTheme
+import com.example.itv.presentation.reward.LevelProfileFramedContainer
+import com.example.itv.presentation.reward.LevelTitleChip
 import com.example.itv.presentation.usage.DailyHealthStampBadge
 import com.example.itv.presentation.usage.StampCharacterRegistry
 import com.example.itv.presentation.usage.stampInkColor
@@ -535,7 +544,8 @@ internal fun FriendStampProfileAvatar(
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
     reactionPhase: Float = 0f,
-    borderWidth: Dp = 1.5.dp
+    borderWidth: Dp = 1.5.dp,
+    profileFrame: LevelProfileFrame? = null
 ) {
     val isDark = LocalDarkTheme.current
     val resolvedTier = if (FriendStreakPolicy.isDisplayableStampTier(tier)) {
@@ -559,19 +569,35 @@ internal fun FriendStampProfileAvatar(
         inkColor.copy(alpha = if (isDark) 0.72f else 0.62f)
     }
 
-    Surface(
-        shape = CircleShape,
-        color = bgColor,
-        border = BorderStroke(borderWidth, borderColor),
-        modifier = modifier.size(size)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
+    if (profileFrame != null) {
+        LevelProfileFramedContainer(
+            frame = profileFrame,
+            innerBg = bgColor,
+            modifier = modifier,
+            size = size
+        ) {
             DailyHealthStampBadge(
                 tier = resolvedTier,
-                size = size * 0.76f,
+                size = size * 0.58f,
                 reactionPhase = reactionPhase,
                 character = character
             )
+        }
+    } else {
+        Surface(
+            shape = CircleShape,
+            color = bgColor,
+            border = BorderStroke(borderWidth, borderColor),
+            modifier = modifier.size(size)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                DailyHealthStampBadge(
+                    tier = resolvedTier,
+                    size = size * 0.76f,
+                    reactionPhase = reactionPhase,
+                    character = character
+                )
+            }
         }
     }
 }
@@ -666,6 +692,13 @@ private fun MyFriendProfileCard(
     val displayName = myProfile?.displayName?.ifBlank { fallbackName } ?: fallbackName
     val level = myProfile?.level ?: 1
     val personalStreak = myProfile?.currentStreak ?: 0
+    val levelPerks = remember(level, myProfile?.equippedTitleLevel, myProfile?.equippedFrameId) {
+        LevelRewardPolicy.buildPerks(
+            level = level,
+            selectedTitleLevel = myProfile?.equippedTitleLevel,
+            selectedFrameId = myProfile?.equippedFrameId
+        )
+    }
     val activePresence = if (isActivitySharingEnabled) {
         FriendStreakPolicy.resolveActivePresence(myActivityPresence, nowMs)
     } else {
@@ -691,12 +724,13 @@ private fun MyFriendProfileCard(
             FriendStampProfileAvatar(
                 tier = myProfile?.lastStampTier,
                 characterId = myProfile?.characterId,
-                size = 48.dp,
-                borderWidth = 1.8.dp
+                size = 54.dp,
+                borderWidth = 1.8.dp,
+                profileFrame = levelPerks.equippedFrame
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -729,6 +763,12 @@ private fun MyFriendProfileCard(
                         color = subInk
                     )
                 }
+                LevelTitleChip(
+                    emoji = levelPerks.equippedTitleMilestone.titleEmoji,
+                    title = levelPerks.equippedTitleMilestone.title,
+                    frame = levelPerks.equippedFrame,
+                    compact = true
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -774,6 +814,13 @@ private fun FriendStreakCompactRow(
     val profile = item.friendProfile
     val friendName = profile?.displayName ?: "친구"
     val level = profile?.level ?: 1
+    val friendPerks = remember(level, profile?.equippedTitleLevel, profile?.equippedFrameId) {
+        LevelRewardPolicy.buildPerks(
+            level = level,
+            selectedTitleLevel = profile?.equippedTitleLevel,
+            selectedFrameId = profile?.equippedFrameId
+        )
+    }
     val activePresence = FriendStreakPolicy.resolveActivePresence(item.activityPresence, nowMs)
     val isFriendActive = FriendStreakPolicy.isFriendActivelyUsingPhone(item.activityPresence, nowMs)
     val knockCooldownMs = FriendStreakPolicy.knockCooldownRemainingMs(item.lastSentKnockAtMs, nowMs)
@@ -813,13 +860,14 @@ private fun FriendStreakCompactRow(
             FriendStampProfileAvatar(
                 tier = profile?.lastStampTier,
                 characterId = profile?.characterId,
-                size = 36.dp,
-                borderWidth = 1.4.dp
+                size = 42.dp,
+                borderWidth = 1.4.dp,
+                profileFrame = friendPerks.equippedFrame
             )
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -851,6 +899,13 @@ private fun FriendStreakCompactRow(
                         softWrap = false
                     )
                 }
+
+                LevelTitleChip(
+                    emoji = friendPerks.equippedTitleMilestone.titleEmoji,
+                    title = friendPerks.equippedTitleMilestone.title,
+                    frame = friendPerks.equippedFrame,
+                    compact = true
+                )
 
                 if (activePresence != null) {
                     ActivityPresencePill(presence = activePresence, nowMs = nowMs)
@@ -1010,6 +1065,39 @@ internal fun FriendTogetherDialog(
         }
     }
 
+    val levelCustomFlow by LevelRewardStore.customization.collectAsState()
+    val localLevelCustom = levelCustomFlow ?: remember(context) { LevelRewardStore.getCustomization(context) }
+    val localRewardFlow by UserRewardStore.rewardState.collectAsState()
+    val localUserReward = localRewardFlow ?: remember(context) { UserRewardStore.getReward(context) }
+
+    // 실제 친구 창(autoRefreshOnOpen == true)에서는 캐릭터 탭에서 방금 장착한 칭호·테두리를
+    // Firestore 재동기화 전에도 내 프로필·설정 미리보기에 즉시 반영합니다.
+    val effectiveMyProfile = remember(
+        socialState.myProfile,
+        localLevelCustom,
+        localUserReward.currentLevel,
+        autoRefreshOnOpen
+    ) {
+        val base = socialState.myProfile
+        if (!autoRefreshOnOpen) {
+            base
+        } else if (base != null) {
+            val effectiveLevel = maxOf(base.level, localUserReward.currentLevel)
+            val perks = LevelRewardPolicy.buildPerks(
+                level = effectiveLevel,
+                selectedTitleLevel = localLevelCustom.selectedTitleLevel ?: base.equippedTitleLevel,
+                selectedFrameId = localLevelCustom.selectedFrameId ?: base.equippedFrameId
+            )
+            base.copy(
+                level = effectiveLevel,
+                equippedTitleLevel = perks.equippedTitleMilestone.requiredLevel,
+                equippedFrameId = perks.equippedFrame.id
+            )
+        } else {
+            null
+        }
+    }
+
     val receivedCheersToday = remember(socialState.friends) {
         socialState.friends.mapNotNull { item ->
             val msg = item.receivedNudgeToday ?: return@mapNotNull null
@@ -1017,166 +1105,146 @@ internal fun FriendTogetherDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        ItvTactileCard(
-            modifier = Modifier
-                .fillMaxWidth(0.93f)
-                .heightIn(max = 640.dp),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = ItvCardSurface,
-            contentColor = textInk,
-            borderColor = ItvInkBorder,
-            shadowColor = ItvInkShadow,
-            borderWidth = 2.dp,
-            shadowOffsetX = 2.dp,
-            shadowOffsetY = 5.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Top Title Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = "친구",
+        icon = "👥",
+        subtitle = "함께 스트릭 · 하루 1회 응원",
+        widthFraction = 0.93f,
+        maxHeight = 640.dp,
+        scrollable = false,
+        headerActions = if (isSocialSignedIn) {
+            {
+                ItvTactileButton(
+                    onClick = { if (!socialState.isLoading) onRefresh() },
+                    enabled = !socialState.isLoading,
+                    shape = CircleShape,
+                    containerColor = ItvCardSurface,
+                    contentColor = subInk,
+                    borderColor = ItvInkBorder,
+                    shadowColor = ItvInkShadow,
+                    borderWidth = 1.4.dp,
+                    shadowOffsetX = 1.dp,
+                    shadowOffsetY = 2.dp,
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    Text(
-                        text = "친구",
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = textInk,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (isSocialSignedIn) {
-                            Text(
-                                text = if (socialState.isLoading) "동기화 중" else "↻",
-                                fontSize = if (socialState.isLoading) 11.sp else 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = subInk,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = !socialState.isLoading) { onRefresh() }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp)
-                            )
-                        }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "닫기",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = subInk,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onDismiss)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                            text = if (socialState.isLoading) "…" else "↻",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = subInk
                         )
                     }
                 }
-
-                if (!isSocialSignedIn) {
-                    Surface(
+            }
+        } else null,
+        confirmLabel = null
+    ) {
+        if (!isSocialSignedIn) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = ItvInsetSurface,
+                border = BorderStroke(1.dp, ItvLine)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "게스트 상태에서는 친구 기능을 사용할 수 없어요.",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = textInk
+                    )
+                    Text(
+                        text = "카카오·구글·네이버 중 어떤 계정이든 로그인하면 친구 코드로 서로 연결하고, 매일 아침 스탬프를 함께 이어가며 하루 1회 응원 메시지를 주고받을 수 있어요.\n(수면 시각·앱 사용 내역은 공유되지 않아요)",
+                        fontSize = 11.8.sp,
+                        color = subInk
+                    )
+                    ItvTactileButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenAccountSettings()
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = ItvInsetSurface,
-                        border = BorderStroke(1.dp, ItvLine)
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = ItvGreen,
+                        contentColor = Color.White,
+                        borderColor = ItvInkBorder,
+                        shadowColor = ItvInkShadow,
+                        borderWidth = 1.6.dp,
+                        shadowOffsetX = 1.5.dp,
+                        shadowOffsetY = 3.dp
                     ) {
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "게스트 상태에서는 친구 기능을 사용할 수 없어요.",
+                                text = "소셜 계정 연동하기",
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = textInk
+                                fontWeight = FontWeight.ExtraBold
                             )
-                            Text(
-                                text = "카카오·구글·네이버 중 어떤 계정이든 로그인하면 친구 코드로 서로 연결하고, 매일 아침 스탬프를 함께 이어가며 하루 1회 응원 메시지를 주고받을 수 있어요.\n(수면 시각·앱 사용 내역은 공유되지 않아요)",
-                                fontSize = 11.8.sp,
-                                color = subInk
-                            )
-                            ItvTactileButton(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenAccountSettings()
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                containerColor = ItvGreen,
-                                contentColor = Color.White,
-                                borderColor = ItvInkBorder,
-                                shadowColor = ItvInkShadow,
-                                borderWidth = 1.6.dp,
-                                shadowOffsetX = 1.5.dp,
-                                shadowOffsetY = 3.dp
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "소셜 계정 연동하기",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
                         }
                     }
-                    return@Column
                 }
+            }
+            return@ItvTactileDialog
+        }
 
-                // 4-Tab Switcher
-                val tabLabels = listOf(
-                    "친구 (${socialState.friends.size})",
-                    "친구 추가",
-                    "요청 (${socialState.incomingRequests.size + socialState.outgoingRequests.size})",
-                    "설정"
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    tabLabels.forEachIndexed { idx, label ->
-                        val active = selectedTab == idx
-                        Surface(
-                            shape = RoundedCornerShape(11.dp),
-                            color = if (active) ItvGreen else ItvInsetSurface,
-                            border = BorderStroke(1.dp, if (active) ItvGreen else ItvLine),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(11.dp))
-                                .clickable {
-                                    selectedTab = idx
-                                    actionNotice = null
-                                }
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 11.2.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (active) Color.White else textInk,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 3.dp)
-                            )
-                        }
+        // 4-Tab Switcher inside a crisp recessed segmented tray
+        val tabLabels = listOf(
+            "친구 (${socialState.friends.size})",
+            "친구 추가",
+            "요청 (${socialState.incomingRequests.size + socialState.outgoingRequests.size})",
+            "설정"
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = ItvInsetSurface,
+            border = BorderStroke(1.dp, ItvLine)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                tabLabels.forEachIndexed { idx, label ->
+                    val active = selectedTab == idx
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (active) ItvGreen else Color.Transparent,
+                        border = if (active) BorderStroke(1.dp, ItvInkBorder.copy(alpha = 0.55f)) else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .clickable {
+                                selectedTab = idx
+                                actionNotice = null
+                            }
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.2.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (active) Color.White else textInk,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 3.dp)
+                        )
                     }
                 }
+            }
+        }
 
                 socialState.errorMessage?.let { err ->
                     Surface(
@@ -1224,11 +1292,11 @@ internal fun FriendTogetherDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val myName = socialState.myProfile?.displayName ?: currentUser.displayName ?: "나"
+                    val myName = effectiveMyProfile?.displayName ?: currentUser.displayName ?: "나"
                     when (selectedTab) {
                         0 -> {
                             MyFriendProfileCard(
-                                myProfile = socialState.myProfile,
+                                myProfile = effectiveMyProfile,
                                 fallbackName = myName,
                                 isActivitySharingEnabled = socialState.isActivitySharingEnabled,
                                 myActivityPresence = socialState.myActivityPresence,
@@ -1558,7 +1626,7 @@ internal fun FriendTogetherDialog(
                         }
                         3 -> {
                             FriendSettingsTabContent(
-                                myProfile = socialState.myProfile,
+                                myProfile = effectiveMyProfile,
                                 fallbackName = myName,
                                 isActivitySharingEnabled = socialState.isActivitySharingEnabled,
                                 isFriendKnockReceiveEnabled = socialState.isFriendKnockReceiveEnabled,
@@ -1587,8 +1655,6 @@ internal fun FriendTogetherDialog(
                         }
                     }
                 }
-            }
-        }
     }
 
     nudgeTarget?.let { target ->
@@ -1643,7 +1709,7 @@ internal fun FriendTogetherDialog(
         val fallbackName = currentUser.displayName?.takeIf { it.isNotBlank() } ?: "나"
         FriendProfileDetailDialog(
             isSelf = true,
-            profile = socialState.myProfile,
+            profile = effectiveMyProfile,
             fallbackName = fallbackName,
             friendItem = null,
             activityPresence = if (socialState.isActivitySharingEnabled) socialState.myActivityPresence else null,
@@ -1766,6 +1832,14 @@ private fun FriendSettingsTabContent(
             }
 
             // 친구 화면 미리보기 박스
+            val previewLevel = myProfile?.level ?: 1
+            val previewPerks = remember(previewLevel, myProfile?.equippedTitleLevel, myProfile?.equippedFrameId) {
+                LevelRewardPolicy.buildPerks(
+                    level = previewLevel,
+                    selectedTitleLevel = myProfile?.equippedTitleLevel,
+                    selectedFrameId = myProfile?.equippedFrameId
+                )
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(11.dp),
@@ -1782,8 +1856,9 @@ private fun FriendSettingsTabContent(
                     FriendStampProfileAvatar(
                         tier = myProfile?.lastStampTier,
                         characterId = myProfile?.characterId,
-                        size = 38.dp,
-                        borderWidth = 1.4.dp
+                        size = 44.dp,
+                        borderWidth = 1.4.dp,
+                        profileFrame = previewPerks.equippedFrame
                     )
                     Column(
                         modifier = Modifier.weight(1f),
@@ -1796,6 +1871,12 @@ private fun FriendSettingsTabContent(
                             color = textInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                        LevelTitleChip(
+                            emoji = previewPerks.equippedTitleMilestone.titleEmoji,
+                            title = previewPerks.equippedTitleMilestone.title,
+                            frame = previewPerks.equippedFrame,
+                            compact = true
                         )
                         if (activePresence != null) {
                             ActivityPresencePill(presence = activePresence, nowMs = nowMs)
@@ -1937,6 +2018,13 @@ private fun FriendProfileDetailDialog(
 
     val displayName = profile?.displayName?.ifBlank { fallbackName } ?: fallbackName
     val level = profile?.level ?: 1
+    val detailPerks = remember(level, profile?.equippedTitleLevel, profile?.equippedFrameId) {
+        LevelRewardPolicy.buildPerks(
+            level = level,
+            selectedTitleLevel = profile?.equippedTitleLevel,
+            selectedFrameId = profile?.equippedFrameId
+        )
+    }
     val personalStreak = profile?.currentStreak ?: 0
     val bestPersonalStreak = profile?.bestStreak ?: personalStreak
     val tier = profile?.lastStampTier
@@ -1951,84 +2039,47 @@ private fun FriendProfileDetailDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        ItvTactileCard(
-            modifier = Modifier.fillMaxWidth(0.88f),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = ItvCardSurface,
-            contentColor = textInk,
-            borderColor = ItvInkBorder,
-            shadowColor = ItvInkShadow,
-            borderWidth = 2.dp,
-            shadowOffsetX = 2.dp,
-            shadowOffsetY = 5.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = if (isSelf) "내 프로필" else "친구 프로필",
+        icon = "🐾",
+        subtitle = if (isSelf) "친구에게 보이는 나의 모습" else displayName,
+        widthFraction = 0.89f,
+        bodyHorizontalAlignment = Alignment.CenterHorizontally,
+        headerActions = if (!isSelf && onToggleFavoriteClick != null) {
+            {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isFavorite) starBg else ItvCardSurface,
+                    border = BorderStroke(
+                        1.1.dp,
+                        if (isFavorite) starAccent.copy(alpha = 0.72f) else ItvInkBorder.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(enabled = !isBusy, onClick = onToggleFavoriteClick)
                 ) {
                     Text(
-                        text = if (isSelf) "친구에게 보이는 내 프로필" else "친구 프로필",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = if (isFavorite) "★ 즐겨찾기" else "☆ 즐겨찾기",
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = textInk
+                        color = if (isFavorite) starAccent else subInk,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (!isSelf && onToggleFavoriteClick != null) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (isFavorite) starBg else ItvInsetSurface,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isFavorite) starAccent.copy(alpha = 0.72f) else ItvLine
-                                ),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable(enabled = !isBusy, onClick = onToggleFavoriteClick)
-                            ) {
-                                Text(
-                                    text = if (isFavorite) "★ 즐겨찾기" else "☆ 즐겨찾기",
-                                    fontSize = 11.2.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isFavorite) starAccent else subInk,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "닫기",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = subInk,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onDismiss)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
                 }
+            }
+        } else null,
+        confirmLabel = "닫기"
+    ) {
 
-                // 오늘의 스탬프 얼굴 (탭하면 반응 재생)
+                // 오늘의 스탬프 얼굴 + 장착된 레벨 프로필 테두리 (탭하면 반응 재생)
                 FriendStampProfileAvatar(
                     tier = tier,
                     characterId = profile?.characterId,
-                    size = 92.dp,
+                    size = 102.dp,
                     reactionPhase = reactionAnim.value,
                     borderWidth = 2.4.dp,
+                    profileFrame = detailPerks.equippedFrame,
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable(enabled = hasStamp) {
@@ -2045,7 +2096,7 @@ private fun FriendProfileDetailDialog(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2071,6 +2122,17 @@ private fun FriendProfileDetailDialog(
                             )
                         }
                     }
+                    LevelTitleChip(
+                        emoji = detailPerks.equippedTitleMilestone.titleEmoji,
+                        title = detailPerks.equippedTitleMilestone.title,
+                        frame = detailPerks.equippedFrame
+                    )
+                    Text(
+                        text = "${detailPerks.equippedFrame.emoji} ${detailPerks.equippedFrame.title}",
+                        fontSize = 10.8.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = subInk
+                    )
                     StampMoodChip(tier = tier, prefix = "오늘의 스탬프 · ")
                     Text(
                         text = if (hasStamp) {
@@ -2292,8 +2354,6 @@ private fun FriendProfileDetailDialog(
                     color = subInk,
                     textAlign = TextAlign.Center
                 )
-            }
-        }
     }
 }
 
@@ -2631,7 +2691,9 @@ internal object FriendTogetherPreviewFixtures {
             bestStreak = 14,
             lastPositiveDate = yesterday,
             lastStampTier = DailyHealthTier.GOLD,
-            updatedAt = nowMs
+            updatedAt = nowMs,
+            equippedTitleLevel = 5,
+            equippedFrameId = LevelProfileFrame.WARM_SUNLIGHT.id
         )
 
         // 1) 지은: 둘 다 완료 · 7일 함께 스트릭 · 오늘 도착한 응원 있음 · 내가 아직 응원 가능
@@ -2641,12 +2703,14 @@ internal object FriendTogetherPreviewFixtures {
             friendCode = "J8R4P5",
             displayName = "지은",
             characterId = "puppy",
-            level = 7,
+            level = 10,
             currentStreak = 12,
             bestStreak = 18,
             lastPositiveDate = yesterday,
             lastStampTier = DailyHealthTier.GOLD,
-            updatedAt = nowMs
+            updatedAt = nowMs,
+            equippedTitleLevel = 10,
+            equippedFrameId = LevelProfileFrame.SILVER_RIBBON.id
         )
         val (pairJieun, jA, jB) = FriendStreakPolicy.buildPair(PREVIEW_MY_UID, jieunUid)
         val jieunIsA = jA == jieunUid

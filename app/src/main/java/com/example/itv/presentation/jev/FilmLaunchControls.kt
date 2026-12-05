@@ -26,7 +26,7 @@ internal data class FilmNumber(val label: String, val value: Int, val range: Int
 
 @Composable
 internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, built: BuiltInterventionTestContext,
-    intensity: CharacterIntensity, tone: CoachingTone, busy: Boolean, onConnection: () -> Unit,
+    intensity: CharacterIntensity?, tone: CoachingTone, busy: Boolean, onConnection: () -> Unit,
     base: String, setBase: (String) -> Unit, lastPreset: FilmPreset?, applyScene: (FilmPreset) -> Unit, numbers: List<FilmNumber>) {
     val activity = LocalContext.current
     val token by vm.store.tokenConfigured.collectAsState()
@@ -39,12 +39,12 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
     var editing by rememberSaveable { mutableStateOf(false) }
     val percent = base.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
     TestSection("현재 입력으로 Jev 판단받기") {
-        OutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
+        if (intensity != null) OutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
             Text(lastPreset?.let { "최근 적용 · ${it.group.label} · ${it.title}" } ?: "촬영 상황 선택 (12개)")
         }
         lastPreset?.let {
             Text(it.description, style = MaterialTheme.typography.bodyLarge)
-            Text("${it.target.label} · ${built.simulatedLocalTime} · 강도 ${intensity.title}",
+            Text("${it.target.label} · ${built.simulatedLocalTime} · 강도 ${intensity?.title.orEmpty()}",
                 style = MaterialTheme.typography.labelLarge)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -69,7 +69,7 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
                                 error = "알림 전용 코칭을 사용하려면 ITV 알림을 허용하세요."
                             else -> {
                                 val runSettings = settings.copy(probabilityThreshold = percent!! / 100, actualIntervention = allow)
-                                val input = built.filmingInput(target, link.component!!.packageName, runSettings, writing, calling, intensity, tone)
+                                val input = built.filmingInput(target, link.component!!.packageName, runSettings, writing, calling, tone, previewIntensity = intensity)
                                 JevFilming.open(activity, link, input)
                             }
                         }

@@ -544,12 +544,13 @@ object RestMissionCatalog {
     fun pick(
         posture: UserPosture,
         isStrong: Boolean,
-        context: MissionSelectionContext? = null
+        context: MissionSelectionContext? = null,
+        random: kotlin.random.Random = kotlin.random.Random.Default
     ): RestRecommendation {
         if (isStrong) {
             val available = FACEDOWN_RECOMMENDATIONS.filterNot { MissionCooldownTracker.isCooldown(it.title) }
                 .ifEmpty { FACEDOWN_RECOMMENDATIONS }
-            val chosen = available.random()
+            val chosen = available.random(random)
             MissionCooldownTracker.record(chosen.title)
             return chosen
         }
@@ -564,7 +565,7 @@ object RestMissionCatalog {
             // 롱폼과 미동 없는 고정 자세가 중첩되면 콤보 미션(눈+몸 복합 이완)을 1순위로 즉시 선정
             val availableCombos = COMBO_RECOMMENDATIONS.filterNot { MissionCooldownTracker.isCooldown(it.title) }
             val pool = if (availableCombos.isNotEmpty()) availableCombos else COMBO_RECOMMENDATIONS
-            val chosen = pool.random()
+            val chosen = pool.random(random)
             MissionCooldownTracker.record(chosen.title)
             return chosen
         }
@@ -610,7 +611,7 @@ object RestMissionCatalog {
         val filteredPool = candidatePool.filterNot { MissionCooldownTracker.isCooldown(it.title) }
         val finalPool = if (filteredPool.isNotEmpty()) filteredPool else candidatePool
 
-        val chosen = finalPool.random()
+        val chosen = finalPool.random(random)
         MissionCooldownTracker.record(chosen.title)
         return chosen
     }

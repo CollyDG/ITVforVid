@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +22,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,11 +46,13 @@ import com.example.itv.domain.reward.ChestClaimStatus
 import com.example.itv.domain.reward.MonthlyChestItemState
 import com.example.itv.domain.reward.MonthlyChestTier
 import com.example.itv.domain.reward.MonthlyCounterState
+import com.example.itv.domain.reward.StampInkStylePolicy
 import com.example.itv.domain.reward.StampStreakGrantResult
 import com.example.itv.domain.reward.StreakFlameStage
 import com.example.itv.domain.reward.StreakMilestoneSpec
 import com.example.itv.domain.reward.StreakProtectionSource
 import com.example.itv.domain.reward.StreakRewardConfig
+import com.example.itv.presentation.components.DogChewIcon
 import com.example.itv.presentation.components.ItvCardSurface
 import com.example.itv.presentation.components.ItvGreen
 import com.example.itv.presentation.components.ItvInkBorder
@@ -58,7 +61,10 @@ import com.example.itv.presentation.components.ItvInsetSurface
 import com.example.itv.presentation.components.ItvLine
 import com.example.itv.presentation.components.ItvTactileButton
 import com.example.itv.presentation.components.ItvTactileCard
+import com.example.itv.presentation.components.ItvTactileDialog
 import com.example.itv.presentation.components.LocalDarkTheme
+import com.example.itv.presentation.components.SeasonalSurfaceAccent
+import com.example.itv.presentation.components.itvSeasonalSignboardSurface
 import java.time.LocalDate
 
 /**
@@ -103,15 +109,15 @@ internal fun InlineMonthlyTreasureProgressBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
-            // 1) 상자/아이콘 뒤를 가로지르는 진행 바 트랙 (정확히 4개 슬롯 원 중심 사이를 연결)
+            // 1) 상자/아이콘 뒤를 가로지르는 진행 바 트랙 (정확히 4개 슬롯 중심 사이를 연결)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .padding(top = 16.5.dp)
-                    .height(9.dp)
+                    .padding(horizontal = 28.dp)
+                    .padding(top = 24.dp)
+                    .height(10.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(trackBg)
                     .border(1.dp, trackBorder, RoundedCornerShape(999.dp))
@@ -125,9 +131,9 @@ internal fun InlineMonthlyTreasureProgressBar(
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
-                                        Color(0xFFD58847),
-                                        Color(0xFF4CA4B5),
-                                        Color(0xFFF5BC2F)
+                                        Color(0xFFA76F3E),
+                                        Color(0xFF7B9EB2),
+                                        Color(0xFFE3AA24)
                                     )
                                 )
                             )
@@ -135,7 +141,7 @@ internal fun InlineMonthlyTreasureProgressBar(
                 }
             }
 
-            // 2) 좌측 현재 카운트(웃음 얼굴 아이콘) + 3개의 보물상자(5 / 12 / 20)
+            // 2) 좌측 현재 카운트(웃음 얼굴 아이콘) + 3개의 대형 보물상자(나무 5 / 은 12 / 황동 20)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -144,23 +150,23 @@ internal fun InlineMonthlyTreasureProgressBar(
                 // Far-Left Slot: Smiling Puppy Stamp Icon (웃음) + Current Count underneath
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
                 ) {
                     Box(
-                        modifier = Modifier.size(width = 42.dp, height = 40.dp),
+                        modifier = Modifier.size(width = 48.dp, height = 56.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Surface(
                             shape = CircleShape,
                             color = if (isDark) Color(0xFF2B3B31) else Color(0xFFFFFBF2),
-                            border = BorderStroke(1.2.dp, ItvInkBorder),
-                            modifier = Modifier.size(37.dp)
+                            border = BorderStroke(1.3.dp, ItvInkBorder),
+                            modifier = Modifier.size(41.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 DailyHealthStampBadge(
                                     tier = DailyHealthTier.SILVER,
-                                    size = 28.dp,
+                                    size = 31.dp,
                                     preloadedOutlineBitmap = preloadedOutlineBitmap
                                 )
                             }
@@ -176,7 +182,7 @@ internal fun InlineMonthlyTreasureProgressBar(
                     )
                 }
 
-                // 3 Milestone Chests (5 = Bronze, 12 = Silver, 20 = Gold)
+                // 3 Milestone Chests (5 = Wooden, 12 = Silver, 20 = Brass)
                 counter.chests.forEach { item ->
                     InlineMilestoneChestNode(
                         item = item,
@@ -198,77 +204,77 @@ private fun InlineMilestoneChestNode(
     val palette = remember(item.tier) { paletteForChest(item.tier) }
     val isClaimable = item.status == ChestClaimStatus.UNLOCKED_CLAIMABLE
     val isClaimed = item.status == ChestClaimStatus.CLAIMED
-    val isLocked = item.status == ChestClaimStatus.LOCKED
-    // 보물상자 캔버스는 하단(0.38~0.87)에 무게중심이 있어 살짝 위로 보정해 원 정중앙에 배치
+    // 보물상자 캔버스 무게중심 보정 (크게 키워도 트랙 중앙에 자연스럽게 안착)
     val chestCenterOffsetY = when {
-        isClaimed -> (-2.5).dp
+        isClaimed -> (-2).dp
         item.tier == MonthlyChestTier.GOLD -> (-3).dp
         else -> (-4).dp
     }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 1.dp)
+            .padding(horizontal = 3.dp, vertical = 1.dp)
     ) {
         Box(
-            modifier = Modifier.size(width = 44.dp, height = 40.dp),
+            modifier = Modifier.size(width = 62.dp, height = 56.dp),
             contentAlignment = Alignment.Center
         ) {
             if (isClaimable) {
                 Box(
                     modifier = Modifier
-                        .size(37.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(palette.glowInner.copy(alpha = 0.42f))
-                        .border(1.4.dp, palette.badgeAccent, CircleShape)
+                        .border(1.5.dp, palette.badgeAccent, CircleShape)
                 )
             }
             MonthlyRewardChestIllustration(
                 tier = item.tier,
                 openProgress = if (isClaimed) 1f else 0f,
-                lockPopProgress = if (isClaimed) 0.18f else 0f,
+                lockPopProgress = 0f,
                 glowPhase = 0f,
-                dimmed = isLocked,
+                dimmed = false,
+                restUnlockedLockOnGround = isClaimed,
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(54.dp)
                     .offset(y = chestCenterOffsetY)
             )
             if (isClaimable) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = palette.badgeAccent,
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.85f)),
+                    border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.88f)),
                     modifier = Modifier.align(Alignment.TopEnd)
                 ) {
                     Text(
                         text = "열기",
-                        fontSize = 8.sp,
+                        fontSize = 8.5.sp,
                         lineHeight = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp)
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                     )
                 }
             } else if (isClaimed) {
                 Surface(
                     shape = CircleShape,
                     color = ItvGreen,
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.85f)),
+                    border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.88f)),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(14.dp)
+                        .size(16.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = "✓",
-                            fontSize = 8.sp,
-                            lineHeight = 9.sp,
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
                         )
@@ -278,7 +284,7 @@ private fun InlineMilestoneChestNode(
         }
         Text(
             text = "${item.tier.requiredHappyStamps}",
-            fontSize = 11.sp,
+            fontSize = 11.5.sp,
             lineHeight = 13.sp,
             fontWeight = FontWeight.ExtraBold,
             color = when {
@@ -342,9 +348,9 @@ internal fun ChestOpeningPreviewStrip(
                             )
                             Text(
                                 text = when (tier) {
-                                    MonthlyChestTier.BRONZE -> "동"
+                                    MonthlyChestTier.BRONZE -> "나무"
                                     MonthlyChestTier.SILVER -> "은"
-                                    MonthlyChestTier.GOLD -> "금"
+                                    MonthlyChestTier.GOLD -> "황동"
                                 },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -406,8 +412,11 @@ private fun flameStageVisual(stage: StreakFlameStage, isDark: Boolean, fallbackT
     }
 
 private fun formatMilestoneRewardSummary(spec: StreakMilestoneSpec): String {
-    val shieldText = if (spec.bonusShields > 0) " · 🛡️+${spec.bonusShields}" else ""
-    return "+${spec.rewardExp} EXP · +${spec.rewardPoints} P$shieldText"
+    val chewText = if (spec.bonusShields > 0) " · 강아지 껌 +${spec.bonusShields}" else ""
+    val inkText = StampInkStylePolicy.unlockedForMilestone(spec.requiredDays)
+        ?.let { " · ${it.emoji} ${it.title}" }
+        .orEmpty()
+    return "+${spec.rewardExp} EXP · +${spec.rewardPoints} P$chewText$inkText"
 }
 
 /**
@@ -452,6 +461,10 @@ internal fun HealthStampCompactStreakBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .itvSeasonalSignboardSurface(
+                    accent = SeasonalSurfaceAccent.WIDE_BAR,
+                    cornerRadius = 16.dp
+                )
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -516,14 +529,20 @@ internal fun HealthStampCompactStreakBar(
                 color = ItvInsetSurface,
                 border = BorderStroke(0.9.dp, ItvLine)
             ) {
-                Text(
-                    text = "🛡️ $shieldCount",
-                    fontSize = 10.8.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = textInk,
-                    maxLines = 1,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
-                )
+                ) {
+                    DogChewIcon(modifier = Modifier.size(15.dp))
+                    Text(
+                        text = "$shieldCount",
+                        fontSize = 10.8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textInk,
+                        maxLines = 1
+                    )
+                }
             }
 
             Text(
@@ -549,60 +568,38 @@ internal fun HealthStampStreakDialog(
     claimedMilestones: Set<Int> = emptySet(),
     onDismiss: () -> Unit
 ) {
-    val isDark = LocalDarkTheme.current
-    val subInk = if (isDark) Color(0xFFA6B7A9) else Color(0xFF61564B)
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth(0.93f)
-                .heightIn(max = 620.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.End
-        ) {
-            HealthStampStreakCard(
-                streakSummary = streakSummary,
-                shieldCount = shieldCount,
-                currentPoints = currentPoints,
-                lastAutoProtectedDate = lastAutoProtectedDate,
-                lastAutoProtectionSource = lastAutoProtectionSource,
-                claimedMilestones = claimedMilestones
-            )
-            ItvTactileButton(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
-                containerColor = ItvCardSurface,
-                contentColor = subInk,
-                borderColor = ItvInkBorder,
-                shadowColor = ItvInkShadow,
-                borderWidth = 1.6.dp,
-                shadowOffsetX = 1.5.dp,
-                shadowOffsetY = 2.5.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "닫기",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+    val flameStage = remember(streakSummary.currentStreak) {
+        StreakRewardConfig.flameStageFor(streakSummary.currentStreak)
+    }
+    val headerSubtitle = remember(streakSummary.currentStreak, streakSummary.bestStreak) {
+        if (streakSummary.currentStreak > 0) {
+            "${streakSummary.currentStreak}일 연속 진행 중 · 최고 ${streakSummary.bestStreak}일"
+        } else {
+            "해맑음·웃음 스탬프 연속 시 자동 보상"
         }
+    }
+
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = "연속 건강 스트릭",
+        icon = flameStage.emoji,
+        subtitle = headerSubtitle,
+        maxHeight = 640.dp,
+        confirmLabel = "닫기"
+    ) {
+        HealthStampStreakCard(
+            streakSummary = streakSummary,
+            shieldCount = shieldCount,
+            currentPoints = currentPoints,
+            lastAutoProtectedDate = lastAutoProtectedDate,
+            lastAutoProtectionSource = lastAutoProtectionSource,
+            claimedMilestones = claimedMilestones
+        )
     }
 }
 
 /**
- * 건강 스탬프 연속 스트릭 + 마일스톤 자동 지급 트랙 + 자동 보호(보유 보호권 우선 -> 부족 시 포인트 자동 사용) 카드
+ * 건강 스탬프 연속 스트릭 + 마일스톤 자동 지급 트랙 + 자동 보호(보유 보호권 우선 -> 부족 시 포인트 자동 사용) 본문
  * (0fps 정적 렌더링 — 무한 애니메이션 없음)
  */
 @Composable
@@ -619,7 +616,9 @@ internal fun HealthStampStreakCard(
     val isDark = LocalDarkTheme.current
     val textInk = if (isDark) Color(0xFFE2EBE4) else Color(0xFF241E19)
     val subInk = if (isDark) Color(0xFFA6B7A9) else Color(0xFF61564B)
-    val maxShields = CalendarStreakPolicy.MAX_STREAK_SHIELDS
+    val rewardState by com.example.itv.infrastructure.reward.UserRewardStore.rewardState.collectAsState()
+    val currentLevel = (rewardState ?: remember { com.example.itv.infrastructure.reward.UserRewardStore.getReward(context) }).currentLevel
+    val maxShields = com.example.itv.domain.reward.LevelRewardPolicy.maxDogChewsForLevel(currentLevel)
     val shieldCost = CalendarStreakPolicy.SHIELD_COST_POINTS
     val flameStage = remember(streakSummary.currentStreak) {
         StreakRewardConfig.flameStageFor(streakSummary.currentStreak)
@@ -631,23 +630,10 @@ internal fun HealthStampStreakCard(
         StreakRewardConfig.nextMilestoneSpecAfter(streakSummary.currentStreak)
     }
 
-    ItvTactileCard(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        containerColor = ItvCardSurface,
-        contentColor = textInk,
-        borderColor = ItvInkBorder,
-        shadowColor = ItvInkShadow,
-        borderWidth = 2.dp,
-        shadowOffsetX = 2.dp,
-        shadowOffsetY = 4.dp
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
             // Top Row: Flame Stage + Streak Counter + Best Streak Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -836,32 +822,38 @@ internal fun HealthStampStreakCard(
                 }
             }
 
-            // Auto-Protection Notice Banner when a shield or points saved the streak
+            // Protection Notice Banner when a dog chew or points saved the streak
             if (lastAutoProtectedDate != null && lastAutoProtectedDate in streakSummary.activeShieldProtectedDates) {
                 val dateLabel = "${lastAutoProtectedDate.monthValue}/${lastAutoProtectedDate.dayOfMonth}"
                 val bannerText = when (lastAutoProtectionSource) {
                     StreakProtectionSource.POINTS ->
-                        "🛡️ 보호권이 없어 ${shieldCost} P가 자동 사용되어 $dateLabel 스트릭을 지켜냈어요!"
+                        "${shieldCost} P로 강아지 껌을 건네 $dateLabel 기록을 한 번 눈감아줬어요!"
                     else ->
-                        "🛡️ 스트릭 보호권이 $dateLabel 기록을 자동 방어해 연속 스트릭을 이어줬어요!"
+                        "강아지 껌을 건네 $dateLabel 기록을 한 번 눈감아줘서 스트릭을 이어갔어요!"
                 }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isDark) Color(0xFF1F3640) else Color(0xFFE6F5FA),
-                    border = BorderStroke(1.dp, Color(0xFF47A7BF).copy(alpha = 0.55f))
+                    color = if (isDark) Color(0xFF3A2D1E) else Color(0xFFFFF5E5),
+                    border = BorderStroke(1.dp, Color(0xFFD59648).copy(alpha = 0.62f))
                 ) {
-                    Text(
-                        text = bannerText,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isDark) Color(0xFFB3E8F5) else Color(0xFF1D6275),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        DogChewIcon(modifier = Modifier.size(18.dp))
+                        Text(
+                            text = bannerText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDark) Color(0xFFF6D49F) else Color(0xFF7D4B16)
+                        )
+                    }
                 }
             }
 
-            // Read-Only Auto-Protection Status Strip (No manual purchase button!)
+            // Protection Status Strip (강아지 껌)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(13.dp),
@@ -877,13 +869,13 @@ internal fun HealthStampStreakCard(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("🛡️", fontSize = 18.sp)
+                        DogChewIcon(modifier = Modifier.size(26.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
-                                text = "스트릭 자동 보호 · 보호권 ${shieldCount}/${maxShields}개",
+                                text = "강아지 껌 · 보유 ${shieldCount}/${maxShields}개",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = textInk,
@@ -891,10 +883,10 @@ internal fun HealthStampStreakCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "끊길 날 자동 사용 · 없으면 ${shieldCost} P 자동 차감 (보유 ${currentPoints} P)",
-                                fontSize = 10.8.sp,
+                                text = "슬픔·화남·아픔 도장 시 껌 1개로 눈감아줘요 · 없으면 ${shieldCost} P (보유 ${currentPoints} P)",
+                                fontSize = 10.6.sp,
                                 color = subInk,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -903,7 +895,6 @@ internal fun HealthStampStreakCard(
             }
         }
     }
-}
 
 /**
  * 아침 스탬프 확정으로 연속 스트릭 마일스톤(3/7/14/30/60/100일)을 신규 돌파했을 때
@@ -912,6 +903,7 @@ internal fun HealthStampStreakCard(
 @Composable
 internal fun StreakMilestoneCelebrationDialog(
     grant: StampStreakGrantResult,
+    onOpenInkStyles: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val isDark = LocalDarkTheme.current
@@ -920,6 +912,12 @@ internal fun StreakMilestoneCelebrationDialog(
     val topMilestone = grant.unlockedMilestones.lastOrNull() ?: return
     val stage = remember(grant.resultingStreak) { StreakRewardConfig.flameStageFor(grant.resultingStreak) }
     val visual = remember(stage, isDark, textInk) { flameStageVisual(stage, isDark, textInk) }
+    val unlockedInkStyles = remember(grant.unlockedMilestones) {
+        grant.unlockedMilestones.mapNotNull { StampInkStylePolicy.unlockedForMilestone(it.requiredDays) }
+    }
+    val featuredInkStyle = unlockedInkStyles.lastOrNull()
+
+    com.example.itv.presentation.components.PauseSeasonalMotionWhileActive()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -991,6 +989,57 @@ internal fun StreakMilestoneCelebrationDialog(
                     )
                 }
 
+                // Newly unlocked streak-exclusive stamp border spotlight
+                if (featuredInkStyle != null) {
+                    val inkAccent = stampBorderAccentColor(featuredInkStyle)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = inkAccent.copy(alpha = if (isDark) 0.16f else 0.09f),
+                        border = BorderStroke(1.3.dp, inkAccent.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            DailyHealthStampBadge(
+                                tier = DailyHealthTier.GOLD,
+                                size = 44.dp,
+                                inkStyleOverride = featuredInkStyle
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "🎨 스트릭 전용 도장 테두리 해금!",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = inkAccent
+                                )
+                                Text(
+                                    text = if (unlockedInkStyles.size > 1) {
+                                        unlockedInkStyles.joinToString(" · ") { "${it.emoji} ${it.title}" }
+                                    } else {
+                                        "${featuredInkStyle.emoji} ${featuredInkStyle.title}"
+                                    },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = textInk
+                                )
+                                Text(
+                                    text = "캘린더 상단 '테두리'에서 바로 적용해 보세요!",
+                                    fontSize = 10.5.sp,
+                                    color = subInk
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Reward Breakdown Box
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -1031,20 +1080,27 @@ internal fun StreakMilestoneCelebrationDialog(
                         if (grant.shieldsGained > 0) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("스트릭 보호권", fontSize = 12.5.sp, color = subInk)
-                                Text(
-                                    text = "🛡️ +${grant.shieldsGained}개",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isDark) Color(0xFF8BE0F5) else Color(0xFF1D6275)
-                                )
+                                Text("강아지 껌", fontSize = 12.5.sp, color = subInk)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    DogChewIcon(modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "+${grant.shieldsGained}개",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isDark) Color(0xFFF6C97E) else Color(0xFF9C5E18)
+                                    )
+                                }
                             }
                         }
                         if (grant.overflowShieldBonusPoints > 0L) {
                             Text(
-                                text = "※ 보호권이 가득 차 초과분은 +${grant.overflowShieldBonusPoints} P로 자동 환산되었어요.",
+                                text = "※ 강아지 껌이 가득 차 초과분은 +${grant.overflowShieldBonusPoints} P로 자동 환산되었어요.",
                                 fontSize = 10.8.sp,
                                 color = subInk
                             )
@@ -1068,29 +1124,87 @@ internal fun StreakMilestoneCelebrationDialog(
                     }
                 }
 
-                ItvTactileButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    containerColor = ItvGreen,
-                    contentColor = Color.White,
-                    borderColor = ItvInkBorder,
-                    shadowColor = ItvInkShadow,
-                    borderWidth = 1.8.dp,
-                    shadowOffsetX = 1.5.dp,
-                    shadowOffsetY = 3.5.dp
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 11.dp),
-                        contentAlignment = Alignment.Center
+                if (featuredInkStyle != null && onOpenInkStyles != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "확인",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        ItvTactileButton(
+                            onClick = onOpenInkStyles,
+                            modifier = Modifier.weight(1.3f),
+                            shape = RoundedCornerShape(14.dp),
+                            containerColor = ItvGreen,
+                            contentColor = Color.White,
+                            borderColor = ItvInkBorder,
+                            shadowColor = ItvInkShadow,
+                            borderWidth = 1.8.dp,
+                            shadowOffsetX = 1.5.dp,
+                            shadowOffsetY = 3.5.dp
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "🎨 테두리 적용하기",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                        ItvTactileButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(0.9f),
+                            shape = RoundedCornerShape(14.dp),
+                            containerColor = ItvCardSurface,
+                            contentColor = subInk,
+                            borderColor = ItvInkBorder,
+                            shadowColor = ItvInkShadow,
+                            borderWidth = 1.8.dp,
+                            shadowOffsetX = 1.5.dp,
+                            shadowOffsetY = 3.5.dp
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "확인",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    ItvTactileButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = ItvGreen,
+                        contentColor = Color.White,
+                        borderColor = ItvInkBorder,
+                        shadowColor = ItvInkShadow,
+                        borderWidth = 1.8.dp,
+                        shadowOffsetX = 1.5.dp,
+                        shadowOffsetY = 3.5.dp
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "확인",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }

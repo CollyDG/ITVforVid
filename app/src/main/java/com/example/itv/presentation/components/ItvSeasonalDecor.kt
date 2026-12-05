@@ -2,29 +2,40 @@ package com.example.itv.presentation.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import com.example.itv.infrastructure.theme.SeasonThemeMode
 import com.example.itv.infrastructure.theme.UserThemeStore
@@ -367,9 +378,9 @@ fun ItvSeasonalForegroundOverlay(
     if (activeSeason == SeasonThemeMode.OFF) return
 
     val isDark = LocalDarkTheme.current
-    val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 125L)
+    val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 16L)
 
-    // Dedicated hardware RenderNode isolates 8fps (0fps during touch/scroll) foreground specks from content below
+    // Dedicated hardware RenderNode isolates 60fps (0fps during modal overlays) foreground specks from content below
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -478,7 +489,7 @@ fun ItvCharacterSeasonalStageBackdrop(
     val inkColor = ItvInkBorder
 
     val stageTimeMsState: State<Long> = if (activeSeason == SeasonThemeMode.WINTER || activeSeason == SeasonThemeMode.SUMMER) {
-        rememberThrottledSeasonalTimeMs(frameIntervalMs = 125L)
+        rememberThrottledSeasonalTimeMs(frameIntervalMs = 16L)
     } else {
         remember { mutableLongStateOf(1300L) }
     }
@@ -770,4 +781,596 @@ private fun DrawScope.drawStageCanopyTree(
     val p3 = Offset(base.x - height * 0.08f, topY + height * 0.16f)
     val r3 = height * 0.16f
     drawCircle(c2, r3, p3); drawCircle(puffRim, r3, p3, style = puffStroke)
+}
+
+private data class SeasonalSignboardPalette(
+    val bgTop: Color,
+    val bgBottom: Color,
+    val rimTint: Color
+)
+
+private fun seasonalSignboardPalette(
+    activeSeason: SeasonThemeMode,
+    isDark: Boolean
+): SeasonalSignboardPalette = when (activeSeason) {
+    SeasonThemeMode.WINTER -> if (isDark) {
+        SeasonalSignboardPalette(Color(0xFF2E2A26), Color(0xFF22201D), Color(0xFFD8C6A8))
+    } else {
+        SeasonalSignboardPalette(Color(0xFFFFFCF5), Color(0xFFF3E4CA), Color(0xFFC29C6A))
+    }
+    SeasonThemeMode.SPRING -> if (isDark) {
+        SeasonalSignboardPalette(Color(0xFF33232C), Color(0xFF271B22), Color(0xFFE8A4BA))
+    } else {
+        SeasonalSignboardPalette(Color(0xFFFFFBFD), Color(0xFFFCE4EE), Color(0xFFE295B0))
+    }
+    SeasonThemeMode.SUMMER -> if (isDark) {
+        SeasonalSignboardPalette(Color(0xFF19303B), Color(0xFF13252E), Color(0xFF6CC4E0))
+    } else {
+        SeasonalSignboardPalette(Color(0xFFF7FDFF), Color(0xFFDEF3FC), Color(0xFF62B5D6))
+    }
+    SeasonThemeMode.AUTUMN -> if (isDark) {
+        SeasonalSignboardPalette(Color(0xFF34261B), Color(0xFF271D15), Color(0xFFD9965B))
+    } else {
+        SeasonalSignboardPalette(Color(0xFFFFFAF0), Color(0xFFF6DFC0), Color(0xFFC88346))
+    }
+    SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> if (isDark) {
+        SeasonalSignboardPalette(Color(0xFF27342C), Color(0xFF1E2922), Color(0xFF6F9E80))
+    } else {
+        SeasonalSignboardPalette(Color(0xFFFFFDF7), Color(0xFFF3ECE0), Color(0xFFBBA88C))
+    }
+}
+
+/**
+ * Density preset for [itvSeasonalSignboardSurface] so every button/bar across tabs shares the
+ * exact same seasonal signboard material while keeping icons and text 100% unobstructed.
+ */
+enum class SeasonalSurfaceAccent {
+    /** 56–60dp square tiles (우편함, HUD, 친구, 설정, 캐릭터 장착 슬롯). */
+    SUBTLE_TILE,
+    /** Small pill/circle buttons (테두리, ?, 표정 칩) — smooth gradient + delicate inner rim only. */
+    COMPACT_PILL,
+    /** Wide horizontal bars (연속 스트릭, 하단 내비게이션, 수면 기록 보기, 경험치 바). */
+    WIDE_BAR
+}
+
+/**
+ * Applies a cohesive, restrained seasonal signboard surface (vertical gradient + delicate inner
+ * trim + tiny outer-edge seasonal accents) behind the content of an [ItvTactileButton] or
+ * [ItvTactileCard]. Uses drawWithCache (0fps static cost) and never overlaps center text or icons.
+ */
+@Composable
+fun Modifier.itvSeasonalSignboardSurface(
+    accent: SeasonalSurfaceAccent = SeasonalSurfaceAccent.SUBTLE_TILE,
+    cornerRadius: Dp = 16.dp,
+    seasonMode: SeasonThemeMode = UserThemeStore.rememberSeasonMode()
+): Modifier {
+    val activeSeason = remember(seasonMode) { UserThemeStore.resolveActiveSeason(seasonMode) }
+    val isDark = LocalDarkTheme.current
+    val inkColor = ItvInkBorder
+
+    return this.drawWithCache {
+        val w = size.width
+        val h = size.height
+        val dp1 = 1.dp.toPx()
+        val palette = seasonalSignboardPalette(activeSeason, isDark)
+        val clampedRadius = minOf(cornerRadius.toPx(), minOf(w, h) * 0.5f)
+        val bgBrush = Brush.verticalGradient(
+            colors = listOf(palette.bgTop, palette.bgBottom),
+            startY = 0f,
+            endY = h
+        )
+
+        val inset = if (accent == SeasonalSurfaceAccent.COMPACT_PILL) 2.2f * dp1 else 3.2f * dp1
+        val innerR = (clampedRadius - inset).coerceAtLeast(2f * dp1)
+        val innerCorner = CornerRadius(innerR, innerR)
+        val innerW = (w - inset * 2f).coerceAtLeast(0f)
+        val innerH = (h - inset * 2f).coerceAtLeast(0f)
+
+        val trimColor = palette.rimTint.copy(
+            alpha = when (accent) {
+                SeasonalSurfaceAccent.COMPACT_PILL -> if (isDark) 0.30f else 0.40f
+                else -> if (isDark) 0.34f else 0.45f
+            }
+        )
+        val trimStroke = if (accent == SeasonalSurfaceAccent.COMPACT_PILL) {
+            Stroke(width = 0.85f * dp1)
+        } else {
+            Stroke(
+                width = 0.95f * dp1,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.2f * dp1, 3.2f * dp1), 0f)
+            )
+        }
+
+        val snowFill = if (isDark) Color(0xFFE3F0FA).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.92f)
+        val winterSnowRim = if (activeSeason == SeasonThemeMode.WINTER && accent != SeasonalSurfaceAccent.COMPACT_PILL) {
+            Path().apply {
+                if (accent == SeasonalSurfaceAccent.SUBTLE_TILE) {
+                    moveTo(6f * dp1, 0f)
+                    lineTo(w - 6f * dp1, 0f)
+                    quadraticTo(w * 0.75f, 4.2f * dp1, w * 0.50f, 2.2f * dp1)
+                    quadraticTo(w * 0.25f, 4.4f * dp1, 6f * dp1, 0f)
+                    close()
+                } else {
+                    // Wide bar: soft snow wisps tucked near top-left & top-right corners only
+                    val span = (w * 0.16f).coerceAtMost(48f * dp1)
+                    moveTo(8f * dp1, 0f)
+                    lineTo(8f * dp1 + span, 0f)
+                    quadraticTo(8f * dp1 + span * 0.52f, 4.2f * dp1, 8f * dp1, 1.2f * dp1)
+                    close()
+                    moveTo(w - 8f * dp1 - span, 0f)
+                    lineTo(w - 8f * dp1, 0f)
+                    lineTo(w - 8f * dp1, 1.2f * dp1)
+                    quadraticTo(w - 8f * dp1 - span * 0.52f, 4.2f * dp1, w - 8f * dp1 - span, 0f)
+                    close()
+                }
+            }
+        } else null
+
+        val summerWavePath = if (activeSeason == SeasonThemeMode.SUMMER && accent != SeasonalSurfaceAccent.COMPACT_PILL) {
+            Path().apply {
+                val wy = h - 3.6f * dp1
+                val sx = 9f * dp1
+                val ex = (w - 9f * dp1).coerceAtLeast(sx + 6f * dp1)
+                val mid = (sx + ex) * 0.5f
+                moveTo(sx, wy)
+                quadraticTo((sx + mid) * 0.5f, wy - 1.8f * dp1, mid, wy)
+                quadraticTo((mid + ex) * 0.5f, wy + 1.8f * dp1, ex, wy)
+            }
+        } else null
+
+        val waveStroke = Stroke(width = 1.2f * dp1, cap = StrokeCap.Round)
+        val sunGold = Color(0xFFF6B73C)
+        val rivetCol = if (isDark) Color(0xFFD4B57E).copy(alpha = 0.65f) else Color(0xFFC69755).copy(alpha = 0.65f)
+
+        onDrawBehind {
+            // 1. Seasonal vertical gradient matching the main signboard
+            drawRect(brush = bgBrush, topLeft = Offset.Zero, size = size)
+
+            // 2. Subtle inner decorative trim (never interferes with center icons/text)
+            if (innerW > 4f * dp1 && innerH > 4f * dp1) {
+                drawRoundRect(
+                    color = trimColor,
+                    topLeft = Offset(inset, inset),
+                    size = Size(innerW, innerH),
+                    cornerRadius = innerCorner,
+                    style = trimStroke
+                )
+            }
+
+            if (accent == SeasonalSurfaceAccent.COMPACT_PILL) return@onDrawBehind
+
+            // 3. Minimal edge-only seasonal micro-accents tucked strictly along outer corners
+            when (activeSeason) {
+                SeasonThemeMode.WINTER -> {
+                    winterSnowRim?.let { drawPath(it, color = snowFill) }
+                    if (accent == SeasonalSurfaceAccent.SUBTLE_TILE) {
+                        val bx = 7.2f * dp1
+                        val by = 6.8f * dp1
+                        drawCircle(Color(0xFF2E7D4F).copy(alpha = 0.85f), 2.0f * dp1, Offset(bx + 2.4f * dp1, by - 0.5f * dp1))
+                        drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.90f), 1.85f * dp1, Offset(bx, by))
+                    } else {
+                        // Wide bar: tiny holly berry accent tucked at top-right corner
+                        val rx = w - 8.5f * dp1
+                        val ry = 6.5f * dp1
+                        drawCircle(Color(0xFF2E7D4F).copy(alpha = 0.80f), 2.1f * dp1, Offset(rx - 2.6f * dp1, ry + 0.6f * dp1))
+                        drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.88f), 1.8f * dp1, Offset(rx, ry))
+                        drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.82f), 1.5f * dp1, Offset(rx - 2.2f * dp1, ry - 1.6f * dp1))
+                    }
+                }
+
+                SeasonThemeMode.SPRING -> {
+                    // Single tiny sakura blossom tucked at outer top-left corner + petal dot at bottom-right
+                    drawBlossomCluster(
+                        center = Offset(7.2f * dp1, 7.0f * dp1),
+                        radius = 3.4f * dp1,
+                        isDark = isDark,
+                        inkColor = inkColor.copy(alpha = 0.55f)
+                    )
+                    if (accent == SeasonalSurfaceAccent.WIDE_BAR) {
+                        drawBlossomCluster(
+                            center = Offset(w - 7.6f * dp1, h - 7.0f * dp1),
+                            radius = 3.0f * dp1,
+                            isDark = isDark,
+                            inkColor = inkColor.copy(alpha = 0.50f)
+                        )
+                    } else {
+                        drawCircle(
+                            color = if (isDark) Color(0xFFF6A8C4).copy(alpha = 0.72f) else Color(0xFFF48FB1).copy(alpha = 0.75f),
+                            radius = 1.9f * dp1,
+                            center = Offset(w - 7.0f * dp1, h - 6.8f * dp1)
+                        )
+                    }
+                }
+
+                SeasonThemeMode.SUMMER -> {
+                    summerWavePath?.let {
+                        drawPath(it, color = Color(0xFF47B5D8).copy(alpha = 0.40f), style = waveStroke)
+                    }
+                    // Tiny golden 4-point sun sparkle tucked at top-right corner
+                    val sp = Offset(w - 7.8f * dp1, 7.2f * dp1)
+                    val arm = 2.6f * dp1
+                    drawLine(sunGold, Offset(sp.x - arm, sp.y), Offset(sp.x + arm, sp.y), 1.15f * dp1, StrokeCap.Round)
+                    drawLine(sunGold, Offset(sp.x, sp.y - arm), Offset(sp.x, sp.y + arm), 1.15f * dp1, StrokeCap.Round)
+                }
+
+                SeasonThemeMode.AUTUMN -> {
+                    drawAutumnLeafMotif(
+                        center = Offset(7.4f * dp1, 7.2f * dp1),
+                        radius = 3.6f * dp1,
+                        angleDeg = -32f,
+                        color = Color(0xFFC84630).copy(alpha = 0.88f),
+                        inkColor = inkColor.copy(alpha = 0.55f)
+                    )
+                    drawAutumnLeafMotif(
+                        center = Offset(w - 7.6f * dp1, h - 7.2f * dp1),
+                        radius = if (accent == SeasonalSurfaceAccent.WIDE_BAR) 3.4f * dp1 else 2.8f * dp1,
+                        angleDeg = 28f,
+                        color = Color(0xFFE6A835).copy(alpha = 0.88f),
+                        inkColor = inkColor.copy(alpha = 0.50f)
+                    )
+                }
+
+                SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> {
+                    val r = 1.55f * dp1
+                    if (accent == SeasonalSurfaceAccent.WIDE_BAR) {
+                        drawCircle(rivetCol, r, Offset(6.5f * dp1, h * 0.5f))
+                        drawCircle(rivetCol, r, Offset(w - 6.5f * dp1, h * 0.5f))
+                    } else {
+                        drawCircle(rivetCol, r, Offset(6.6f * dp1, 6.6f * dp1))
+                        drawCircle(rivetCol, r, Offset(w - 6.6f * dp1, 6.6f * dp1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Illustrated 3D seasonal wooden/storybook signboard plaque for major tab titles
+ * (e.g. "건강 사용 캘린더", "취침").
+ * Features a tactile drop shadow, rounded ink border, subtle inner frame, and season-linked
+ * decorations (Winter: Christmas tree ornaments & snowdrifts; Spring: cherry blossom flower crown;
+ * Summer: sunglasses, striped swim tube & waves; Autumn: crimson/gold autumn leaves & acorn).
+ * Uses drawWithCache (0fps static rendering) for zero idle CPU/GPU cost.
+ */
+@Composable
+fun ItvSeasonalTitleSignboard(
+    title: String,
+    modifier: Modifier = Modifier,
+    textSize: TextUnit = 19.5.sp,
+    minWidth: Dp = 176.dp,
+    seasonMode: SeasonThemeMode = UserThemeStore.rememberSeasonMode()
+) {
+    val activeSeason = remember(seasonMode) { UserThemeStore.resolveActiveSeason(seasonMode) }
+    val isDark = LocalDarkTheme.current
+    val inkColor = ItvInkBorder
+    val shadowColor = ItvInkShadow
+    val textColor = when (activeSeason) {
+        SeasonThemeMode.WINTER -> if (isDark) Color(0xFFF5EFE2) else Color(0xFF2B2118)
+        SeasonThemeMode.SPRING -> if (isDark) Color(0xFFFFEEF4) else Color(0xFF4A2535)
+        SeasonThemeMode.SUMMER -> if (isDark) Color(0xFFEAF8FF) else Color(0xFF173A4A)
+        SeasonThemeMode.AUTUMN -> if (isDark) Color(0xFFFFF0DF) else Color(0xFF462714)
+        SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> if (isDark) Color(0xFFE6EFE8) else Color(0xFF241E19)
+    }
+    val textShadowColor = if (isDark) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.75f)
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = minWidth, minHeight = 52.dp)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val dp1 = 1.dp.toPx()
+
+                // Plaque rect leaves slight top overhang for snow/crown/sunglasses & bottom-right room for 3D shadow
+                val padTop = 5.5f * dp1
+                val padSide = 5f * dp1
+                val shadowX = 2.2f * dp1
+                val shadowY = 3.6f * dp1
+                val boardLeft = padSide
+                val boardTop = padTop
+                val boardW = (w - padSide * 2f - shadowX).coerceAtLeast(24f * dp1)
+                val boardH = (h - padTop - shadowY).coerceAtLeast(28f * dp1)
+                val boardRight = boardLeft + boardW
+                val boardBottom = boardTop + boardH
+                val cornerR = CornerRadius(15f * dp1, 15f * dp1)
+                val innerInset = 3.8f * dp1
+                val innerCornerR = CornerRadius(11.5f * dp1, 11.5f * dp1)
+
+                val palette = seasonalSignboardPalette(activeSeason, isDark)
+                val bgTop = palette.bgTop
+                val bgBottom = palette.bgBottom
+                val rimTint = palette.rimTint
+
+                val plaqueBrush = Brush.verticalGradient(
+                    colors = listOf(bgTop, bgBottom),
+                    startY = boardTop,
+                    endY = boardBottom
+                )
+                val borderStroke = Stroke(width = 2f * dp1, join = StrokeJoin.Round)
+                val innerStroke = Stroke(
+                    width = 1.1f * dp1,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f * dp1, 3.5f * dp1), 0f)
+                )
+                val thinStroke = Stroke(width = 1.25f * dp1, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val medStroke = Stroke(width = 1.6f * dp1, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+                // Precompute season-specific paths
+                val winterSnowPath = if (activeSeason == SeasonThemeMode.WINTER) {
+                    Path().apply {
+                        moveTo(boardLeft + 14f * dp1, boardTop + 1f * dp1)
+                        quadraticTo(boardLeft + boardW * 0.20f, boardTop - 5.5f * dp1, boardLeft + boardW * 0.34f, boardTop + 1f * dp1)
+                        quadraticTo(boardLeft + boardW * 0.44f, boardTop + 3.5f * dp1, boardLeft + boardW * 0.54f, boardTop + 0.5f * dp1)
+                        quadraticTo(boardLeft + boardW * 0.68f, boardTop - 5.5f * dp1, boardRight - 16f * dp1, boardTop + 1f * dp1)
+                        quadraticTo(boardLeft + boardW * 0.72f, boardTop + 4f * dp1, boardLeft + boardW * 0.52f, boardTop + 3f * dp1)
+                        quadraticTo(boardLeft + boardW * 0.30f, boardTop + 4.5f * dp1, boardLeft + 14f * dp1, boardTop + 1f * dp1)
+                        close()
+                    }
+                } else null
+
+                val springCrownLeft = if (activeSeason == SeasonThemeMode.SPRING) {
+                    Path().apply {
+                        moveTo(boardLeft + 4f * dp1, boardTop + boardH * 0.68f)
+                        quadraticTo(boardLeft + 1f * dp1, boardTop + 4f * dp1, boardLeft + 34f * dp1, boardTop - 1f * dp1)
+                    }
+                } else null
+                val springCrownRight = if (activeSeason == SeasonThemeMode.SPRING) {
+                    Path().apply {
+                        moveTo(boardRight - 4f * dp1, boardTop + boardH * 0.68f)
+                        quadraticTo(boardRight - 1f * dp1, boardTop + 4f * dp1, boardRight - 34f * dp1, boardTop - 1f * dp1)
+                    }
+                } else null
+
+                val summerWavePath = if (activeSeason == SeasonThemeMode.SUMMER) {
+                    Path().apply {
+                        val wy = boardBottom - 4.5f * dp1
+                        moveTo(boardLeft + 18f * dp1, wy)
+                        quadraticTo(boardLeft + boardW * 0.32f, wy - 3f * dp1, boardLeft + boardW * 0.48f, wy)
+                        quadraticTo(boardLeft + boardW * 0.66f, wy + 3f * dp1, boardRight - 18f * dp1, wy)
+                    }
+                } else null
+
+                val autumnTwigLeft = if (activeSeason == SeasonThemeMode.AUTUMN) {
+                    Path().apply {
+                        moveTo(boardLeft + 5f * dp1, boardBottom - 8f * dp1)
+                        quadraticTo(boardLeft + 4f * dp1, boardTop + 6f * dp1, boardLeft + 28f * dp1, boardTop + 2f * dp1)
+                    }
+                } else null
+                val autumnTwigRight = if (activeSeason == SeasonThemeMode.AUTUMN) {
+                    Path().apply {
+                        moveTo(boardRight - 5f * dp1, boardBottom - 8f * dp1)
+                        quadraticTo(boardRight - 4f * dp1, boardTop + 6f * dp1, boardRight - 28f * dp1, boardTop + 2f * dp1)
+                    }
+                } else null
+
+                val snowFill = if (isDark) Color(0xFFE3F0FA) else Color.White
+                val pineGreen = if (isDark) Color(0xFF338556) else Color(0xFF2E7D4F)
+                val vineBrown = if (isDark) Color(0xFFA6866C) else Color(0xFF7B5A42)
+                val springLeafGreen = if (isDark) Color(0xFF66BA7A) else Color(0xFF56A868)
+
+                onDrawBehind {
+                    // 1. Tactile hard drop shadow
+                    drawRoundRect(
+                        color = shadowColor,
+                        topLeft = Offset(boardLeft + shadowX, boardTop + shadowY),
+                        size = Size(boardW, boardH),
+                        cornerRadius = cornerR
+                    )
+
+                    // 2. Smooth plaque surface fill (clean backdrop for high text legibility)
+                    drawRoundRect(
+                        brush = plaqueBrush,
+                        topLeft = Offset(boardLeft, boardTop),
+                        size = Size(boardW, boardH),
+                        cornerRadius = cornerR
+                    )
+
+                    // 3. Inner decorative frame
+                    drawRoundRect(
+                        color = rimTint.copy(alpha = if (isDark) 0.42f else 0.55f),
+                        topLeft = Offset(boardLeft + innerInset, boardTop + innerInset),
+                        size = Size(boardW - innerInset * 2f, boardH - innerInset * 2f),
+                        cornerRadius = innerCornerR,
+                        style = innerStroke
+                    )
+
+                    // 4. Outer bold ink outline
+                    drawRoundRect(
+                        color = inkColor,
+                        topLeft = Offset(boardLeft, boardTop),
+                        size = Size(boardW, boardH),
+                        cornerRadius = cornerR,
+                        style = borderStroke
+                    )
+
+                    // 6. Season-linked decorations framing the signboard
+                    when (activeSeason) {
+                        SeasonThemeMode.WINTER -> {
+                            // Snowdrifts sitting along upper rim
+                            winterSnowPath?.let {
+                                drawPath(it, color = snowFill)
+                                drawPath(it, color = inkColor, style = thinStroke)
+                            }
+                            // Left Christmas tree ornaments: pine sprig + glossy red bauble + tiny gold star
+                            val leftAnchor = Offset(boardLeft + 9f * dp1, boardTop + 10f * dp1)
+                            drawSignPineNeedle(leftAnchor, -38f, 9f * dp1, pineGreen, inkColor)
+                            drawSignPineNeedle(Offset(leftAnchor.x + 2f * dp1, leftAnchor.y + 4f * dp1), 12f, 8.5f * dp1, pineGreen, inkColor)
+                            val redBall = Offset(boardLeft + 10f * dp1, boardTop + boardH * 0.56f)
+                            drawLine(Color(0xFFE6B84C), Offset(redBall.x, boardTop + 8f * dp1), Offset(redBall.x, redBall.y - 6f * dp1), 1.3f * dp1)
+                            drawCircle(Color(0xFFD94444), 6.2f * dp1, redBall)
+                            drawCircle(inkColor, 6.2f * dp1, redBall, style = thinStroke)
+                            drawCircle(Color.White.copy(alpha = 0.72f), 1.7f * dp1, Offset(redBall.x - 2f * dp1, redBall.y - 2f * dp1))
+                            drawRect(Color(0xFFF6C64C), Offset(redBall.x - 2.2f * dp1, redBall.y - 7.6f * dp1), Size(4.4f * dp1, 2.4f * dp1))
+
+                            // Right Christmas ornaments: holly leaves + red berries + gold bauble
+                            val rightTop = Offset(boardRight - 10f * dp1, boardTop + 9f * dp1)
+                            drawSignPineNeedle(rightTop, 36f, 9f * dp1, pineGreen, inkColor)
+                            drawSignPineNeedle(Offset(rightTop.x - 3f * dp1, rightTop.y + 4f * dp1), 165f, 8f * dp1, pineGreen, inkColor)
+                            val goldBall = Offset(boardRight - 10f * dp1, boardTop + boardH * 0.58f)
+                            drawLine(Color(0xFFE6B84C), Offset(goldBall.x, boardTop + 8f * dp1), Offset(goldBall.x, goldBall.y - 5.5f * dp1), 1.3f * dp1)
+                            drawCircle(Color(0xFFF6C445), 5.6f * dp1, goldBall)
+                            drawCircle(inkColor, 5.6f * dp1, goldBall, style = thinStroke)
+                            drawCircle(Color.White.copy(alpha = 0.78f), 1.5f * dp1, Offset(goldBall.x - 1.8f * dp1, goldBall.y - 1.8f * dp1))
+                            // Holly berry trio at upper right corner
+                            drawCircle(Color(0xFFDC3E3E), 2.3f * dp1, Offset(rightTop.x - 1f * dp1, rightTop.y + 1f * dp1))
+                            drawCircle(Color(0xFFDC3E3E), 2.1f * dp1, Offset(rightTop.x + 2.5f * dp1, rightTop.y + 2.5f * dp1))
+                            drawCircle(Color(0xFFDC3E3E), 2.1f * dp1, Offset(rightTop.x + 0.5f * dp1, rightTop.y - 2f * dp1))
+                        }
+
+                        SeasonThemeMode.SPRING -> {
+                            // Cherry blossom flower crown (화관) framing top-left & top-right corners
+                            springCrownLeft?.let { drawPath(it, color = vineBrown, style = medStroke) }
+                            springCrownRight?.let { drawPath(it, color = vineBrown, style = medStroke) }
+                            // Small fresh leaves along the crown
+                            drawSignLeaf(Offset(boardLeft + 23f * dp1, boardTop + 2f * dp1), 5.5f * dp1, -24f, springLeafGreen, inkColor)
+                            drawSignLeaf(Offset(boardRight - 23f * dp1, boardTop + 2f * dp1), 5.5f * dp1, 24f, springLeafGreen, inkColor)
+                            drawSignLeaf(Offset(boardLeft + 5f * dp1, boardTop + boardH * 0.58f), 5f * dp1, -72f, springLeafGreen, inkColor)
+                            drawSignLeaf(Offset(boardRight - 5f * dp1, boardTop + boardH * 0.58f), 5f * dp1, 72f, springLeafGreen, inkColor)
+                            // Layered sakura blossoms forming a flower wreath
+                            drawBlossomCluster(Offset(boardLeft + 9f * dp1, boardTop + 7f * dp1), 7.8f * dp1, isDark, inkColor)
+                            drawBlossomCluster(Offset(boardLeft + 18f * dp1, boardTop + 1f * dp1), 5.8f * dp1, isDark, inkColor)
+                            drawBlossomCluster(Offset(boardLeft + 8f * dp1, boardBottom - 9f * dp1), 5.2f * dp1, isDark, inkColor)
+                            drawBlossomCluster(Offset(boardRight - 9f * dp1, boardTop + 7f * dp1), 7.8f * dp1, isDark, inkColor)
+                            drawBlossomCluster(Offset(boardRight - 18f * dp1, boardTop + 1f * dp1), 5.8f * dp1, isDark, inkColor)
+                            drawBlossomCluster(Offset(boardRight - 8f * dp1, boardBottom - 9f * dp1), 5.2f * dp1, isDark, inkColor)
+                        }
+
+                        SeasonThemeMode.SUMMER -> {
+                            // Subtle aqua wave along bottom edge
+                            summerWavePath?.let {
+                                drawPath(it, color = Color(0xFF47B5D8).copy(alpha = 0.55f), style = medStroke)
+                            }
+                            // Left: Coral-red & white striped swim ring (튜브)
+                            val tubeCenter = Offset(boardLeft + 10.5f * dp1, boardTop + boardH * 0.50f)
+                            val outerR = 9.2f * dp1
+                            val innerR = 4.0f * dp1
+                            val midR = (outerR + innerR) * 0.5f
+                            val ringThickness = outerR - innerR
+                            drawCircle(Color.White, midR, tubeCenter, style = Stroke(width = ringThickness))
+                            val stripeArc = Stroke(width = ringThickness, cap = StrokeCap.Butt)
+                            val arcTopLeft = Offset(tubeCenter.x - midR, tubeCenter.y - midR)
+                            val arcSz = Size(midR * 2f, midR * 2f)
+                            val coral = Color(0xFFEF5350)
+                            drawArc(coral, -35f, 45f, false, arcTopLeft, arcSz, style = stripeArc)
+                            drawArc(coral, 55f, 45f, false, arcTopLeft, arcSz, style = stripeArc)
+                            drawArc(coral, 145f, 45f, false, arcTopLeft, arcSz, style = stripeArc)
+                            drawArc(coral, 235f, 45f, false, arcTopLeft, arcSz, style = stripeArc)
+                            drawCircle(inkColor, outerR, tubeCenter, style = thinStroke)
+                            drawCircle(inkColor, innerR, tubeCenter, style = thinStroke)
+
+                            // Top-right: Jaunty tilted sunglasses (썬글라스) perched on the upper-right edge
+                            val sgPivot = Offset(boardRight - 14f * dp1, boardTop + 6f * dp1)
+                            rotate(14f, pivot = sgPivot) {
+                                val frameColor = Color(0xFFFFCA28)
+                                val lensColor = Color(0xFF1D3B58)
+                                val leftLens = Offset(sgPivot.x - 11.5f * dp1, sgPivot.y - 3.6f * dp1)
+                                val rightLens = Offset(sgPivot.x + 1.5f * dp1, sgPivot.y - 3.6f * dp1)
+                                val lensSize = Size(9.5f * dp1, 7.2f * dp1)
+                                val lensCorner = CornerRadius(3.2f * dp1, 3.2f * dp1)
+                                // Bridge & outer frame glow
+                                drawLine(frameColor, Offset(sgPivot.x - 2f * dp1, sgPivot.y - 1f * dp1), Offset(sgPivot.x + 2f * dp1, sgPivot.y - 1f * dp1), 2.4f * dp1, StrokeCap.Round)
+                                drawRoundRect(frameColor, Offset(leftLens.x - 1.2f * dp1, leftLens.y - 1.2f * dp1), Size(lensSize.width + 2.4f * dp1, lensSize.height + 2.4f * dp1), CornerRadius(4f * dp1, 4f * dp1))
+                                drawRoundRect(frameColor, Offset(rightLens.x - 1.2f * dp1, rightLens.y - 1.2f * dp1), Size(lensSize.width + 2.4f * dp1, lensSize.height + 2.4f * dp1), CornerRadius(4f * dp1, 4f * dp1))
+                                // Dark lenses
+                                drawRoundRect(lensColor, leftLens, lensSize, lensCorner)
+                                drawRoundRect(lensColor, rightLens, lensSize, lensCorner)
+                                // Crisp lens sheen lines
+                                drawLine(Color.White.copy(alpha = 0.65f), Offset(leftLens.x + 2f * dp1, leftLens.y + 5f * dp1), Offset(leftLens.x + 4.8f * dp1, leftLens.y + 1.5f * dp1), 1.1f * dp1, StrokeCap.Round)
+                                drawLine(Color.White.copy(alpha = 0.65f), Offset(rightLens.x + 2f * dp1, rightLens.y + 5f * dp1), Offset(rightLens.x + 4.8f * dp1, rightLens.y + 1.5f * dp1), 1.1f * dp1, StrokeCap.Round)
+                                // Ink outlines
+                                drawRoundRect(inkColor, Offset(leftLens.x - 1.2f * dp1, leftLens.y - 1.2f * dp1), Size(lensSize.width + 2.4f * dp1, lensSize.height + 2.4f * dp1), CornerRadius(4f * dp1, 4f * dp1), style = thinStroke)
+                                drawRoundRect(inkColor, Offset(rightLens.x - 1.2f * dp1, rightLens.y - 1.2f * dp1), Size(lensSize.width + 2.4f * dp1, lensSize.height + 2.4f * dp1), CornerRadius(4f * dp1, 4f * dp1), style = thinStroke)
+                            }
+                            // Sun sparkle dot near bottom-right
+                            val sp = Offset(boardRight - 10f * dp1, boardBottom - 10f * dp1)
+                            val sunGold = Color(0xFFF6B73C)
+                            drawLine(sunGold, Offset(sp.x - 3.5f * dp1, sp.y), Offset(sp.x + 3.5f * dp1, sp.y), 1.4f * dp1, StrokeCap.Round)
+                            drawLine(sunGold, Offset(sp.x, sp.y - 3.5f * dp1), Offset(sp.x, sp.y + 3.5f * dp1), 1.4f * dp1, StrokeCap.Round)
+                        }
+
+                        SeasonThemeMode.AUTUMN -> {
+                            autumnTwigLeft?.let { drawPath(it, color = vineBrown, style = medStroke) }
+                            autumnTwigRight?.let { drawPath(it, color = vineBrown, style = medStroke) }
+                            // Left: crimson + orange autumn leaves & cute acorn (도토리)
+                            drawAutumnLeafMotif(Offset(boardLeft + 9f * dp1, boardTop + 10f * dp1), 7.2f * dp1, -35f, Color(0xFFC84630), inkColor)
+                            drawAutumnLeafMotif(Offset(boardLeft + 17f * dp1, boardTop + 4f * dp1), 5.6f * dp1, 18f, Color(0xFFE6A835), inkColor)
+                            // Acorn at lower-left corner
+                            val ac = Offset(boardLeft + 10f * dp1, boardBottom - 10f * dp1)
+                            drawOval(Color(0xFFB36B39), Offset(ac.x - 3.8f * dp1, ac.y - 2.2f * dp1), Size(7.6f * dp1, 7.2f * dp1))
+                            drawOval(inkColor, Offset(ac.x - 3.8f * dp1, ac.y - 2.2f * dp1), Size(7.6f * dp1, 7.2f * dp1), style = thinStroke)
+                            drawArc(Color(0xFF6B3E26), 180f, 180f, true, Offset(ac.x - 4.4f * dp1, ac.y - 4.4f * dp1), Size(8.8f * dp1, 5.2f * dp1))
+                            drawArc(inkColor, 180f, 180f, true, Offset(ac.x - 4.4f * dp1, ac.y - 4.4f * dp1), Size(8.8f * dp1, 5.2f * dp1), style = thinStroke)
+                            // Right: golden & deep crimson leaves
+                            drawAutumnLeafMotif(Offset(boardRight - 9f * dp1, boardTop + 10f * dp1), 7.2f * dp1, 32f, Color(0xFFE6A835), inkColor)
+                            drawAutumnLeafMotif(Offset(boardRight - 17f * dp1, boardTop + 4f * dp1), 5.6f * dp1, -22f, Color(0xFFD96432), inkColor)
+                            drawAutumnLeafMotif(Offset(boardRight - 9f * dp1, boardBottom - 10f * dp1), 5.5f * dp1, -40f, Color(0xFFC44536), inkColor)
+                        }
+
+                        SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> {
+                            // Classic brass corner rivets for storybook wooden signboard
+                            val rivetCol = if (isDark) Color(0xFFD4B57E) else Color(0xFFC69755)
+                            val r = 2.6f * dp1
+                            val rx1 = boardLeft + 10f * dp1
+                            val rx2 = boardRight - 10f * dp1
+                            val ry = boardTop + boardH * 0.5f
+                            drawCircle(rivetCol, r, Offset(rx1, ry))
+                            drawCircle(inkColor, r, Offset(rx1, ry), style = thinStroke)
+                            drawCircle(rivetCol, r, Offset(rx2, ry))
+                            drawCircle(inkColor, r, Offset(rx2, ry), style = thinStroke)
+                        }
+                    }
+                }
+            }
+            .padding(start = 28.dp, end = 30.dp, top = 11.dp, bottom = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = title,
+            style = TextStyle(
+                fontSize = textSize,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.4.sp,
+                color = textColor,
+                shadow = Shadow(
+                    color = textShadowColor,
+                    offset = Offset(0f, 2f),
+                    blurRadius = 0f
+                )
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = 1
+        )
+    }
+}
+
+private fun DrawScope.drawSignPineNeedle(
+    origin: Offset,
+    angleDeg: Float,
+    length: Float,
+    color: Color,
+    inkColor: Color
+) {
+    val stroke = Stroke(1.0.dp.toPx())
+    rotate(angleDeg, pivot = origin) {
+        val tl = Offset(origin.x - length * 0.25f, origin.y - length * 0.30f)
+        val sz = Size(length * 1.15f, length * 0.60f)
+        drawOval(color = color, topLeft = tl, size = sz)
+        drawOval(color = inkColor.copy(alpha = 0.7f), topLeft = tl, size = sz, style = stroke)
+    }
+}
+
+private fun DrawScope.drawSignLeaf(
+    center: Offset,
+    radius: Float,
+    angleDeg: Float,
+    color: Color,
+    inkColor: Color
+) {
+    val stroke = Stroke(0.95.dp.toPx())
+    rotate(angleDeg, pivot = center) {
+        val tl = Offset(center.x - radius, center.y - radius * 0.52f)
+        val sz = Size(radius * 2f, radius * 1.04f)
+        drawOval(color = color, topLeft = tl, size = sz)
+        drawOval(color = inkColor.copy(alpha = 0.6f), topLeft = tl, size = sz, style = stroke)
+    }
 }

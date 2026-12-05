@@ -627,7 +627,9 @@ service cloud.firestore {
           'bestStreak',
           'lastPositiveDate',
           'lastStampTier',
-          'updatedAt'
+          'updatedAt',
+          'equippedTitleLevel',
+          'equippedFrameId'
         ])
         && data.keys().hasAll([
           'uid',
@@ -650,7 +652,9 @@ service cloud.firestore {
         && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 3650
         && isValidOptionalDateStr(data.lastPositiveDate)
         && (data.lastStampTier == null || (data.lastStampTier is string && data.lastStampTier in ['GOLD', 'SILVER', 'BRONZE', 'WARNING', 'CRITICAL']))
-        && isValidEpochMs(data.updatedAt);
+        && isValidEpochMs(data.updatedAt)
+        && (!('equippedTitleLevel' in data) || data.equippedTitleLevel == null || (data.equippedTitleLevel is int && data.equippedTitleLevel >= 1 && data.equippedTitleLevel <= data.level))
+        && (!('equippedFrameId' in data) || data.equippedFrameId == null || (data.equippedFrameId is string && data.equippedFrameId in ['wood_classic', 'sprout_wood', 'warm_sunlight', 'night_star', 'silver_ribbon', 'golden_laurel', 'royal_crown', 'aurora_master']));
     }
 
     function isValidFriendCodeDoc(data) {

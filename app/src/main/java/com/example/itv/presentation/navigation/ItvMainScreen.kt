@@ -27,6 +27,7 @@ import com.example.itv.domain.survey.UserSurveySpec
 import com.example.itv.presentation.permissions.PermissionSettingsActivity
 import com.example.itv.infrastructure.coaching.CoachingNotificationOfferBus
 import com.example.itv.infrastructure.coaching.MailboxNavigationBus
+import com.example.itv.infrastructure.coaching.WalkPostcardStore
 import com.example.itv.infrastructure.coaching.WeeklyMailboxStore
 import com.example.itv.infrastructure.support.SupportFirestoreRepository
 import com.example.itv.infrastructure.support.SupportInquiryStore
@@ -59,8 +60,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,10 +96,24 @@ import com.example.itv.domain.records.DailyHealthAssessment
 import com.example.itv.domain.records.DailyHealthTier
 import com.example.itv.domain.records.NightReport
 import com.example.itv.domain.records.SleepPlausibilityPolicy
+import com.example.itv.domain.reward.DailyRestRewardPolicy
+import com.example.itv.domain.reward.LevelRewardPolicy
 import com.example.itv.domain.reward.StampStreakGrantResult
+import com.example.itv.domain.reward.StreakBreakPromptState
+import com.example.itv.domain.reward.StreakProtectionSource
 import com.example.itv.infrastructure.equip.UserEquipStore
+import com.example.itv.infrastructure.guide.AppGuideTutorialPrefs
 import com.example.itv.infrastructure.reward.CalendarRewardStore
+import com.example.itv.infrastructure.reward.LevelRewardStore
+import com.example.itv.infrastructure.reward.StampInkStyleStore
 import com.example.itv.infrastructure.reward.UserRewardStore
+import com.example.itv.presentation.guide.AppGuideTutorialDialog
+import com.example.itv.presentation.reward.LevelProfileAvatar
+import com.example.itv.presentation.reward.LevelRewardsDialog
+import com.example.itv.presentation.reward.LevelTitleChip
+import com.example.itv.presentation.reward.LevelUpCelebrationOverlay
+import com.example.itv.infrastructure.sleep.AmbiguousSleepNotificationCoordinator
+import com.example.itv.infrastructure.sleep.SleepSelectionNavigationBus
 import com.example.itv.infrastructure.social.FriendActivitySharePrefs
 import com.example.itv.infrastructure.social.FriendInviteBus
 import com.example.itv.infrastructure.social.FriendStreakRepository
@@ -109,20 +122,24 @@ import com.example.itv.infrastructure.storage.CalendarMonthHealthBundle
 import com.example.itv.infrastructure.storage.MonthlyUsageArchiveStore
 import com.example.itv.presentation.social.FriendTogetherDialog
 import com.example.itv.presentation.social.FriendsHeaderIcon
+import com.example.itv.presentation.usage.AmbiguousSleepPromptData
 import com.example.itv.presentation.usage.DailyHealthStampBadge
 import com.example.itv.presentation.usage.DailyStampPrefs
 import com.example.itv.presentation.usage.DailyStampRitualOverlay
 import com.example.itv.presentation.usage.PendingAmbiguousSleepSelection
 import com.example.itv.presentation.usage.PreStampSleepSelectionDialog
 import com.example.itv.presentation.usage.StampCharacterBitmapCache
+import com.example.itv.presentation.usage.StampInkStyleDialog
 import com.example.itv.presentation.usage.StampRitualRequest
 import com.example.itv.presentation.usage.StreakMilestoneCelebrationDialog
+import com.example.itv.presentation.usage.StreakProtectionConfirmDialog
 import com.example.itv.presentation.usage.invalidateSleepTabMemoryCache
 import com.example.itv.presentation.usage.stampInkColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -133,12 +150,13 @@ private data class MainTab(val id: String, val label: String, val mark: String)
 private val tabs = listOf(
     MainTab("home", "홈", "⌂"),
     MainTab("records", "취침", "☾"),
-    MainTab("character", "캐릭터", "♧")
+    MainTab("character", "캐릭터", "♧"),
+    MainTab("shop", "상점", "✦")
 )
 
 @Composable
 fun ItvMainScreen(
-    @Suppress("UNUSED_PARAMETER") goals: Flow<List<HomeGoalRow>>,
+    goals: Flow<List<HomeGoalRow>>,
     selectedTab: String,
     onSelectTab: (String) -> Unit,
     onOpenGoals: () -> Unit,
@@ -146,6 +164,11 @@ fun ItvMainScreen(
 ) {
     val activeTab = selectedTab.takeIf { id -> tabs.any { it.id == id } } ?: "home"
     val rootContext = LocalContext.current
+    val dailyPhoneGoalSeconds by remember(goals) {
+        goals.map { rows ->
+            rows.firstOrNull { it.goalType == "DAILY_PHONE_USAGE" && it.enabled }?.dailyLimitSeconds
+        }.distinctUntilChanged()
+    }.collectAsState(initial = null)
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
     var mailboxOpen by rememberSaveable { mutableStateOf(false) }
@@ -172,8 +195,25 @@ fun ItvMainScreen(
     var showSurveyInvitePopup by rememberSaveable { mutableStateOf(false) }
     var surveyInviteCheckedThisSession by rememberSaveable { mutableStateOf(false) }
     var showCoachingChoiceDialog by rememberSaveable { mutableStateOf(false) }
+    var showLevelRewardsDialog by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showLevelRewardsDialog) { showLevelRewardsDialog = false }
+    var showAppGuideDialog by rememberSaveable { mutableStateOf(false) }
+    var appGuideInitialPage by rememberSaveable { mutableIntStateOf(0) }
+    var appGuideIsReplay by rememberSaveable { mutableStateOf(false) }
+    var appGuideAutoCheckedThisSession by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showAppGuideDialog) { showAppGuideDialog = false }
+    var showHomeWidgetDialog by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showHomeWidgetDialog) { showHomeWidgetDialog = false }
+    var appShopInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var appShopTabVersion by rememberSaveable { mutableIntStateOf(0) }
+    fun navigateToShopTab(subTab: Int = 0) {
+        appShopInitialTab = subTab
+        appShopTabVersion++
+        onSelectTab("shop")
+    }
+    val pendingLevelUp by LevelRewardStore.pendingLevelUp.collectAsState()
     var showCoaching by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = !settingsOpen && !mailboxOpen && !friendsOpen && !showAccountSettings && !showCoachingSettings && !showSupportCenter && !showAdminSupportCenter && !showSurveyDialog && !showSurveyInvitePopup && !showCoachingChoiceDialog && (activeTab != "home" || showCoaching)) {
+    BackHandler(enabled = !settingsOpen && !mailboxOpen && !friendsOpen && !showAccountSettings && !showCoachingSettings && !showSupportCenter && !showAdminSupportCenter && !showSurveyDialog && !showSurveyInvitePopup && !showCoachingChoiceDialog && !showLevelRewardsDialog && !showAppGuideDialog && !showHomeWidgetDialog && pendingLevelUp == null && (activeTab != "home" || showCoaching)) {
         if (showCoaching) showCoaching = false else onSelectTab("home")
     }
     // Deferred lightweight sync for Customer Center replies, admin flag, and UX Survey state (keeps cold start at 0 extra work)
@@ -186,7 +226,7 @@ fun ItvMainScreen(
             kotlinx.coroutines.delay(600L)
             val anyModalOpen = settingsOpen || mailboxOpen || friendsOpen || showAccountSettings ||
                 showCoachingSettings || showSupportCenter || showAdminSupportCenter ||
-                showSurveyDialog || showCoachingChoiceDialog
+                showSurveyDialog || showCoachingChoiceDialog || showAppGuideDialog
             if (!anyModalOpen && UserSurveyStore.shouldShowInvitationPopup(rootContext)) {
                 showSurveyInvitePopup = true
             }
@@ -205,6 +245,7 @@ fun ItvMainScreen(
             showSurveyDialog = false
             showSurveyInvitePopup = false
             showCoachingChoiceDialog = false
+            showAppGuideDialog = false
             showCoaching = false
             onSelectTab("home")
             mailboxOpen = true
@@ -220,6 +261,7 @@ fun ItvMainScreen(
             showSupportCenter = false
             showAdminSupportCenter = false
             showSurveyInvitePopup = false
+            showAppGuideDialog = false
             showCoaching = false
             showCoachingChoiceDialog = true
             CoachingMonitorService.notifyNotificationChoiceSheetOpened(rootContext)
@@ -238,6 +280,7 @@ fun ItvMainScreen(
             showSurveyDialog = false
             showSurveyInvitePopup = false
             showCoachingChoiceDialog = false
+            showAppGuideDialog = false
             showCoaching = false
             onSelectTab("home")
             friendsPrefilledCode = code
@@ -261,6 +304,42 @@ fun ItvMainScreen(
     var activeStampRitual by remember { mutableStateOf<StampRitualRequest?>(null) }
     var activeRitualStreakGrant by remember { mutableStateOf<StampStreakGrantResult?>(null) }
     var pendingMilestoneCelebration by remember { mutableStateOf<StampStreakGrantResult?>(null) }
+    var milestoneInkDialogStreak by remember { mutableStateOf<Int?>(null) }
+
+    fun enrichRitualWithStreakContext(ritual: StampRitualRequest): StampRitualRequest {
+        if (ritual.isTestPreview) return ritual
+        val cachedAssessments = CalendarHealthLoader.getCachedMonth(
+            viewMonth = YearMonth.from(ritual.date),
+            today = LocalDate.now(),
+            stampedDates = DailyStampPrefs.getStampedDates(rootContext)
+        )?.assessments.orEmpty()
+        val priorStreak = if (ritual.priorStreak > 0) {
+            ritual.priorStreak
+        } else {
+            CalendarRewardStore.evaluatePriorStreakForDate(
+                context = rootContext,
+                date = ritual.date,
+                extraAssessments = cachedAssessments
+            )
+        }
+        val isAlreadyProtected = ritual.isDateAlreadyProtected ||
+            (ritual.date in CalendarRewardStore.getSnapshot(rootContext).protectedDates)
+        val breakPrompt = if (!ritual.isReplay && ritual.streakBreakPrompt == null) {
+            CalendarRewardStore.evaluateStreakBreakForStamp(
+                context = rootContext,
+                date = ritual.date,
+                tier = ritual.tier,
+                extraAssessments = cachedAssessments
+            )
+        } else {
+            ritual.streakBreakPrompt
+        }
+        return ritual.copy(
+            priorStreak = priorStreak,
+            streakBreakPrompt = breakPrompt,
+            isDateAlreadyProtected = isAlreadyProtected
+        )
+    }
     var pendingAmbiguousSleep by remember { mutableStateOf<PendingAmbiguousSleepSelection?>(null) }
     var savingAmbiguousSleep by remember { mutableStateOf(false) }
     var ambiguousSleepError by remember { mutableStateOf<String?>(null) }
@@ -274,11 +353,98 @@ fun ItvMainScreen(
     var checkingMorningRitual by remember { mutableStateOf(false) }
     val stampScope = rememberCoroutineScope()
 
+    SleepSelectionNavigationEffect(
+        onOpenSleepSelection = { wakeDateIso ->
+            settingsOpen = false
+            mailboxOpen = false
+            friendsOpen = false
+            showAccountSettings = false
+            showCoachingSettings = false
+            showSupportCenter = false
+            showAdminSupportCenter = false
+            showSurveyDialog = false
+            showSurveyInvitePopup = false
+            showCoachingChoiceDialog = false
+            showCoaching = false
+            onSelectTab("records")
+            stampScope.launch {
+                val wakeDate = runCatching { LocalDate.parse(wakeDateIso) }.getOrNull() ?: return@launch
+                val loaded = withContext(Dispatchers.IO) {
+                    val existing = runCatching {
+                        sleepConfirmationService(rootContext).readDates(listOf(wakeDate.toString()))[wakeDate.toString()]
+                    }.getOrNull()
+                    if (existing != null) return@withContext null
+
+                    val rawNight = queryNightReport(rootContext, 7, finalizeActiveWake = true)
+                    val boundaryMs = com.example.itv.infrastructure.storage.AccountDataBoundaryStore
+                        .getFreshStartEpochMs(rootContext)
+                    val nightRep = com.example.itv.infrastructure.storage.AccountDataBoundaryStore
+                        .filterNightReport(rawNight, boundaryMs) ?: return@withContext null
+                    val zone = nightRep.zone
+                    val dayCandidates = nightRep.candidates.filter { it.wakeDate == wakeDate && it.end != null }
+                    if (dayCandidates.size < 2) return@withContext null
+
+                    val allArchived = MonthlyUsageArchiveStore.getAllDailyRecords(rootContext)
+                    val parsedArchived = allArchived.values.mapNotNull { rec ->
+                        val bed = rec.bedtimeMinute ?: return@mapNotNull null
+                        val wake = rec.wakeupMinute ?: return@mapNotNull null
+                        val d = runCatching { LocalDate.parse(rec.date) }.getOrNull() ?: return@mapNotNull null
+                        com.example.itv.domain.records.ArchivedSleepRecord(
+                            wakeDate = d,
+                            bedtimeMinute = bed,
+                            wakeupMinute = wake
+                        )
+                    }
+                    val todayLocal = LocalDate.now(zone)
+                    val dateKeys = (
+                        (0L..30L).map { todayLocal.minusDays(it).toString() } +
+                            allArchived.keys +
+                            nightRep.candidates.map { it.wakeDate.toString() }
+                        ).distinct()
+                    val confirmations = sleepConfirmationService(rootContext).readDates(dateKeys)
+                    val merged = com.example.itv.domain.records.CalendarDayCyclePolicy.mergeArchivedSleepData(
+                        liveSegments = nightRep.segments,
+                        liveCandidates = nightRep.candidates,
+                        archivedRecords = parsedArchived,
+                        confirmations = confirmations,
+                        zone = zone
+                    )
+                    val weeklyProfile = com.example.itv.domain.records.SleepSummaryPolicy.estimateWeeklySleepProfile(
+                        confirmations = confirmations,
+                        candidates = merged.candidates,
+                        zone = zone
+                    )
+                    val ref = SleepPlausibilityPolicy.referenceForWakeDate(wakeDate, weeklyProfile)
+                    val check = SleepPlausibilityPolicy.evaluateAmbiguity(dayCandidates, zone, ref)
+                    if (check.rankedCandidates.isEmpty()) return@withContext null
+
+                    PendingAmbiguousSleepSelection(
+                        nightDate = wakeDate.minusDays(1),
+                        wakeDate = wakeDate,
+                        zone = zone,
+                        rankedCandidates = check.rankedCandidates,
+                        hasPersonalProfile = ref != null,
+                        isMorningAuto = false,
+                        selectedCharacter = DailyStampPrefs.getSelectedCharacter(rootContext),
+                        sourceCellBounds = null,
+                        isSleepOnlyConfirm = true
+                    )
+                }
+                if (loaded != null) {
+                    ambiguousSleepError = null
+                    pendingAmbiguousSleep = loaded
+                } else {
+                    Toast.makeText(rootContext, "이미 수면 시간이 반영된 날짜예요.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    )
+
     // Root coordinates + single calendar grid bounds resolver (0 per-cell callbacks & 0 map churn during scroll!)
     val overlayRootCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val calendarCellBoundsResolverRef = remember { arrayOfNulls<(LocalDate) -> Rect?>(1) }
     val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val sleepListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var sleepTabRefreshVersion by remember { mutableIntStateOf(0) }
     fun LayoutCoordinates?.liveBounds(): Rect? =
         this?.takeIf { it.isAttached }?.boundsInRoot()?.takeUnless { it.isEmpty }
     fun resolveCalendarCellBounds(date: LocalDate): Rect? = calendarCellBoundsResolverRef[0]?.invoke(date)
@@ -346,15 +512,17 @@ fun ItvMainScreen(
                 DailyStampPrefs.markAutoRitualShownForToday(rootContext, today)
             }
             val latestBounds = resolveCalendarCellBounds(yesterday) ?: cellBounds
-            activeStampRitual = StampRitualRequest(
-                date = yesterday,
-                tier = assessment.tier,
-                score = assessment.score,
-                headline = assessment.headline,
-                isMorningAuto = isMorningAuto,
-                isTestPreview = false,
-                character = selectedChar,
-                sourceCellBounds = latestBounds
+            activeStampRitual = enrichRitualWithStreakContext(
+                StampRitualRequest(
+                    date = yesterday,
+                    tier = assessment.tier,
+                    score = assessment.score,
+                    headline = assessment.headline,
+                    isMorningAuto = isMorningAuto,
+                    isTestPreview = false,
+                    character = selectedChar,
+                    sourceCellBounds = latestBounds
+                )
             )
         }
     }
@@ -388,9 +556,10 @@ fun ItvMainScreen(
         }
     }
 
-    // Load mailbox letters off the main thread on first start
+    // Load mailbox letters & walk postcards off the main thread on first start
     LaunchedEffect(Unit) {
         runCatching { WeeklyMailboxStore.loadIfNeeded(rootContext) }
+        runCatching { WalkPostcardStore.loadIfNeeded(rootContext) }
     }
 
     // Delayed low-priority background backfill of recent 24-hour usage distributions + Monday weekly letter check (0 UI impact)
@@ -528,36 +697,57 @@ fun ItvMainScreen(
         }
     }
 
-    // 스크롤 중이거나 드로어·설정·도장 의식 오버레이 표시 중에는 계절 파티클을 0fps로 정지해 CPU/GPU 부하 차단
+    // 첫 실행 시 1회만 이용 가이드(튜토리얼) 자동 노출 — 1회 이상 본 사용자는 재실행 시 자동 노출하지 않음
+    LaunchedEffect(
+        checkingMorningRitual,
+        activeStampRitual,
+        pendingAmbiguousSleep,
+        pendingMilestoneCelebration,
+        pendingLevelUp
+    ) {
+        if (appGuideAutoCheckedThisSession) return@LaunchedEffect
+        if (!AppGuideTutorialPrefs.shouldAutoShowOnLaunch(rootContext)) {
+            appGuideAutoCheckedThisSession = true
+            return@LaunchedEffect
+        }
+        if (checkingMorningRitual ||
+            activeStampRitual != null ||
+            pendingAmbiguousSleep != null ||
+            pendingMilestoneCelebration != null ||
+            pendingLevelUp != null
+        ) {
+            return@LaunchedEffect
+        }
+        delay(550L)
+        val hasBlockingOverlay = settingsOpen || mailboxOpen || friendsOpen ||
+            showAccountSettings || showCoachingSettings || showSupportCenter ||
+            showAdminSupportCenter || showSurveyDialog || showSurveyInvitePopup ||
+            showCoachingChoiceDialog || showLevelRewardsDialog || showAppGuideDialog ||
+            activeStampRitual != null || pendingAmbiguousSleep != null ||
+            pendingMilestoneCelebration != null
+        if (!hasBlockingOverlay && AppGuideTutorialPrefs.shouldAutoShowOnLaunch(rootContext)) {
+            appGuideAutoCheckedThisSession = true
+            AppGuideTutorialPrefs.markSeen(rootContext)
+            appGuideInitialPage = 0
+            appGuideIsReplay = false
+            showAppGuideDialog = true
+        }
+    }
+
+    // 드로어·설정·다이얼로그·도장 의식 오버레이 표시 중에만 계절 파티클을 0fps로 정지해 CPU/GPU 부하 차단
     val seasonalAnimController = remember { SeasonalAnimationController() }
     val seasonMode = UserThemeStore.rememberSeasonMode()
     val hasActiveSeasonalMotion = remember(seasonMode) {
         UserThemeStore.resolveActiveSeason(seasonMode) != com.example.itv.infrastructure.theme.SeasonThemeMode.OFF
     }
-    val shouldPauseSeasonal = settingsOpen || mailboxOpen || friendsOpen || showAccountSettings || showCoachingSettings || showSupportCenter || showAdminSupportCenter || showSurveyDialog || showSurveyInvitePopup || showCoachingChoiceDialog || activeStampRitual != null || pendingAmbiguousSleep != null || pendingMilestoneCelebration != null
+    val shouldPauseSeasonal = settingsOpen || mailboxOpen || friendsOpen || showAccountSettings || showCoachingSettings || showSupportCenter || showAdminSupportCenter || showSurveyDialog || showSurveyInvitePopup || showCoachingChoiceDialog || showLevelRewardsDialog || showAppGuideDialog || activeStampRitual != null || pendingAmbiguousSleep != null || pendingMilestoneCelebration != null || pendingLevelUp != null
     LaunchedEffect(shouldPauseSeasonal) {
         seasonalAnimController.overlayPaused = shouldPauseSeasonal
-    }
-    // 홈/취침 탭 스크롤 시 단일 공유 시계를 즉시 일시정지 (Compose 재구성 0회)
-    LaunchedEffect(homeListState, sleepListState, seasonalAnimController, hasActiveSeasonalMotion) {
-        if (!hasActiveSeasonalMotion) {
-            seasonalAnimController.scrollPaused = false
-            return@LaunchedEffect
-        }
-        snapshotFlow { homeListState.isScrollInProgress || sleepListState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling -> seasonalAnimController.scrollPaused = scrolling }
-    }
-    // 탭 전환 직후에도 잠시 파티클을 정지시켜 전환 프레임이 RenderThread와 경쟁하지 않도록 보호
-    LaunchedEffect(activeTab, hasActiveSeasonalMotion) {
-        if (hasActiveSeasonalMotion) {
-            seasonalAnimController.pauseBriefly(700L)
-        }
     }
     SeasonalClockDriver(
         controller = seasonalAnimController,
         active = hasActiveSeasonalMotion,
-        frameIntervalMs = 125L
+        frameIntervalMs = 16L
     )
 
     // Outer MainActivity Scaffold already handles system bar insets.
@@ -565,20 +755,6 @@ fun ItvMainScreen(
     ItvSeasonalBackground(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(seasonalAnimController, hasActiveSeasonalMotion) {
-                if (!hasActiveSeasonalMotion) return@pointerInput
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val anyPressed = event.changes.any { it.pressed }
-                        if (anyPressed) {
-                            seasonalAnimController.onPointerActive()
-                        } else {
-                            seasonalAnimController.onPointerReleased(900L)
-                        }
-                    }
-                }
-            }
             .onPlaced { overlayRootCoordsRef[0] = it },
         seasonMode = seasonMode
     ) {
@@ -675,6 +851,16 @@ fun ItvMainScreen(
                         Column(
                             Modifier
                                 .fillMaxSize()
+                                .then(
+                                    if (hasHudPermissions && !isHudShowing) {
+                                        Modifier.itvSeasonalSignboardSurface(
+                                            accent = SeasonalSurfaceAccent.SUBTLE_TILE,
+                                            cornerRadius = 16.dp
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .alpha(if (hasHudPermissions) 1f else 0.42f),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
@@ -720,7 +906,12 @@ fun ItvMainScreen(
                         shadowOffsetY = 3.dp
                     ) {
                         Column(
-                            Modifier.fillMaxSize(),
+                            Modifier
+                                .fillMaxSize()
+                                .itvSeasonalSignboardSurface(
+                                    accent = SeasonalSurfaceAccent.SUBTLE_TILE,
+                                    cornerRadius = 16.dp
+                                ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
@@ -753,11 +944,17 @@ fun ItvMainScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .itvSeasonalSignboardSurface(
+                                accent = SeasonalSurfaceAccent.WIDE_BAR,
+                                cornerRadius = 24.dp
+                            )
                             .padding(horizontal = 8.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         tabs.forEach { tab ->
                             val selected = activeTab == tab.id
+                            val contentTint = if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant
                             ItvTactileButton(
                                 onClick = {
                                     showCoaching = false
@@ -774,28 +971,38 @@ fun ItvMainScreen(
                                 borderColor = if (selected) ItvInkBorder else Color.Transparent,
                                 shadowColor = if (selected) ItvInkShadow else Color.Transparent,
                                 borderWidth = if (selected) 1.6.dp else 0.dp,
-                                shadowOffsetX = if (selected) 1.dp else 0.dp,
-                                shadowOffsetY = if (selected) 2.dp else 0.dp
+                                // Keep identical shadow padding on all tabs so icon & label baselines never shift vertically
+                                shadowOffsetX = 1.dp,
+                                shadowOffsetY = 2.dp
                             ) {
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 2.dp, vertical = 5.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    when (tab.id) {
-                                        "records" -> SleepTabIcon(if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
-                                        "character" -> PuppyFaceMascot(Modifier.size(24.dp))
-                                        else -> Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                            Text(tab.mark, style = MaterialTheme.typography.titleMedium,
-                                                color = if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Box(
+                                        modifier = Modifier.size(26.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        when (tab.id) {
+                                            "records" -> SleepTabIcon(contentTint)
+                                            "character" -> PuppyFaceMascot(Modifier.size(26.dp))
+                                            "shop" -> ShopTabIcon(contentTint)
+                                            else -> HomeTabIcon(contentTint)
                                         }
                                     }
-                                    Text(tab.label, style = MaterialTheme.typography.labelSmall,
-                                        textAlign = TextAlign.Center, maxLines = 1,
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        color = contentTint
+                                    )
                                 }
                             }
                         }
@@ -835,7 +1042,9 @@ fun ItvMainScreen(
                             ritual.date == yesterday &&
                             !DailyStampPrefs.isDateStamped(rootContext, yesterday)
                         if (!shouldCheckAmbiguity) {
-                            activeStampRitual = ritual.copy(sourceCellBounds = resolvedBounds)
+                            activeStampRitual = enrichRitualWithStreakContext(
+                                ritual.copy(sourceCellBounds = resolvedBounds)
+                            )
                         } else if (pendingAmbiguousSleep == null && activeStampRitual == null) {
                             stampScope.launch {
                                 val cachedBundle = CalendarHealthLoader.getCachedMonth(
@@ -870,7 +1079,9 @@ fun ItvMainScreen(
                                         sourceCellBounds = resolvedBounds
                                     )
                                 } else {
-                                    activeStampRitual = ritual.copy(sourceCellBounds = resolvedBounds)
+                                    activeStampRitual = enrichRitualWithStreakContext(
+                                        ritual.copy(sourceCellBounds = resolvedBounds)
+                                    )
                                 }
                             }
                         }
@@ -878,7 +1089,21 @@ fun ItvMainScreen(
                 )
                 "records" -> SleepTabScreen(
                     isActive = activeTab == "records",
-                    listState = sleepListState,
+                    refreshTrigger = sleepTabRefreshVersion,
+                    onOpenAmbiguousSleep = { prompt ->
+                        ambiguousSleepError = null
+                        pendingAmbiguousSleep = PendingAmbiguousSleepSelection(
+                            nightDate = prompt.nightDate,
+                            wakeDate = prompt.wakeDate,
+                            zone = prompt.zone,
+                            rankedCandidates = prompt.rankedCandidates,
+                            hasPersonalProfile = prompt.hasPersonalProfile,
+                            isMorningAuto = false,
+                            selectedCharacter = DailyStampPrefs.getSelectedCharacter(rootContext),
+                            sourceCellBounds = null,
+                            isSleepOnlyConfirm = true
+                        )
+                    },
                     onSleepDataChanged = {
                         CalendarHealthLoader.clearCache()
                         calendarReloadVersion++
@@ -888,7 +1113,17 @@ fun ItvMainScreen(
                     isActive = activeTab == "character",
                     calendarReloadVersion = calendarReloadVersion,
                     stampRefreshVersion = stampRefreshVersion,
-                    daySyncTick = resumeTick
+                    daySyncTick = resumeTick,
+                    onOpenLevelRewards = { showLevelRewardsDialog = true },
+                    onOpenAppShop = { tab ->
+                        showCoaching = false
+                        navigateToShopTab(tab)
+                    }
+                )
+                "shop" -> com.example.itv.presentation.shop.AppCustomizationShopScreen(
+                    initialTab = appShopInitialTab,
+                    tabRequestVersion = appShopTabVersion,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }
@@ -904,6 +1139,12 @@ fun ItvMainScreen(
         onOpenGoals = onOpenGoals,
         onOpenAccountSettings = { showAccountSettings = true },
         onOpenCoachingSettings = { showCoachingSettings = true },
+        onOpenHomeWidgetGuide = { showHomeWidgetDialog = true },
+        onOpenAppGuide = {
+            appGuideInitialPage = 0
+            appGuideIsReplay = true
+            showAppGuideDialog = true
+        },
         onOpenSupportCenter = {
             supportInitialTab = SupportTab.FAQ
             supportInitialFaqCategory = FaqCategory.ALL
@@ -947,7 +1188,7 @@ fun ItvMainScreen(
         )
     }
 
-    if (showSurveyInvitePopup && !showSurveyDialog && !showCoachingChoiceDialog && activeStampRitual == null && pendingMilestoneCelebration == null) {
+    if (showSurveyInvitePopup && !showSurveyDialog && !showCoachingChoiceDialog && !showAppGuideDialog && activeStampRitual == null && pendingMilestoneCelebration == null) {
         val popupScope = rememberCoroutineScope()
         SurveyInvitationPopupDialog(
             onParticipateNow = {
@@ -1072,6 +1313,10 @@ fun ItvMainScreen(
                             )
                             CalendarHealthLoader.clearCache()
                             invalidateSleepTabMemoryCache()
+                            AmbiguousSleepNotificationCoordinator.markResolvedAndCancelTray(
+                                rootContext,
+                                pending.wakeDate.toString()
+                            )
 
                             if (confirmation.choice == "SLEEP" &&
                                 confirmation.startMs != null &&
@@ -1082,7 +1327,7 @@ fun ItvMainScreen(
                                     .onWakeUpFromSleep(
                                         confirmation.startMs,
                                         confirmation.endMs,
-                                        source = "PRE_STAMP_CONFIRM"
+                                        source = if (pending.isSleepOnlyConfirm) "AMBIGUOUS_SLEEP_CONFIRM" else "PRE_STAMP_CONFIRM"
                                     )
                             }
 
@@ -1115,7 +1360,10 @@ fun ItvMainScreen(
                         savingAmbiguousSleep = false
                         pendingAmbiguousSleep = null
                         calendarReloadVersion++
-                        if (updatedAssessment != null &&
+                        sleepTabRefreshVersion++
+                        if (pending.isSleepOnlyConfirm) {
+                            Toast.makeText(rootContext, "수면 시간이 저장되었어요.", Toast.LENGTH_SHORT).show()
+                        } else if (updatedAssessment != null &&
                             updatedAssessment.tier != DailyHealthTier.NO_DATA &&
                             updatedAssessment.tier != DailyHealthTier.IN_PROGRESS
                         ) {
@@ -1151,23 +1399,50 @@ fun ItvMainScreen(
         val friendSyncNotified = remember(ritual) { mutableStateOf(false) }
         fun commitRitualStampIfNeeded(): StampStreakGrantResult? {
             if (!ritual.isTestPreview) {
+                val today = LocalDate.now()
+                val stampedDatesBeforeMark = DailyStampPrefs.getStampedDates(rootContext)
                 DailyStampPrefs.markDateStamped(rootContext, ritual.date)
                 stampRefreshVersion++
                 if (!ritual.isReplay) {
+                    val cachedBundle = CalendarHealthLoader.getCachedMonth(
+                        viewMonth = YearMonth.from(ritual.date),
+                        today = today,
+                        stampedDates = stampedDatesBeforeMark
+                    ) ?: CalendarHealthLoader.getCachedMonth(
+                        viewMonth = YearMonth.from(ritual.date),
+                        today = today,
+                        stampedDates = DailyStampPrefs.getStampedDates(rootContext)
+                    )
+                    val actualPhoneSeconds = cachedBundle?.facts?.get(ritual.date)?.totalPhoneMs?.div(1000L)
+
                     CalendarRewardStore.recordFinalizedStampTier(
                         context = rootContext,
                         date = ritual.date,
                         tier = ritual.tier,
-                        today = LocalDate.now()
+                        today = today
                     )
                     val granted = CalendarRewardStore.grantMorningStampStreakRewards(
                         context = rootContext,
                         date = ritual.date,
                         tier = ritual.tier,
-                        today = LocalDate.now()
+                        today = today,
+                        actualPhoneSeconds = actualPhoneSeconds,
+                        dailyGoalSeconds = dailyPhoneGoalSeconds
                     )
                     if (granted != null) {
                         activeRitualStreakGrant = granted
+                        if (granted.autonomousWalksGranted > 0) {
+                            val targetWalks = DailyRestRewardPolicy.targetDailyWalksForStamp(ritual.tier)
+                            val creditedRestSeconds = granted.creditedAutonomousRestSeconds
+                            stampScope.launch(Dispatchers.IO) {
+                                WalkPostcardStore.recordAutonomousWalksAndDeliverPostcard(
+                                    context = rootContext,
+                                    date = ritual.date,
+                                    targetDailyTotalWalks = targetWalks,
+                                    totalRestSecondsDelta = creditedRestSeconds
+                                )
+                            }
+                        }
                     }
                     if (!friendSyncNotified.value) {
                         friendSyncNotified.value = true
@@ -1194,9 +1469,6 @@ fun ItvMainScreen(
             }
         }
 
-        BackHandler {
-            closeRitualOverlay()
-        }
         DailyStampRitualOverlay(
             request = ritual,
             overlayRootBounds = overlayRootCoordsRef[0].liveBounds(),
@@ -1204,6 +1476,46 @@ fun ItvMainScreen(
             streakGrantResult = activeRitualStreakGrant,
             onStampCommitted = {
                 commitRitualStampIfNeeded()
+            },
+            onResolveStreakProtection = { prompt, confirmProtect ->
+                if (!confirmProtect) {
+                    null
+                } else {
+                    val applied = CalendarRewardStore.applyManualStreakProtection(
+                        context = rootContext,
+                        date = prompt.date
+                    )
+                    if (applied != null) {
+                        stampRefreshVersion++
+                        calendarReloadVersion++
+                        val feedback = when (applied) {
+                            StreakProtectionSource.SHIELD ->
+                                "강아지 껌 1개를 건네서 ${prompt.priorStreak}일 연속 스트릭을 이어갔어요!"
+                            StreakProtectionSource.POINTS ->
+                                "🪙 ${prompt.pointCost} P로 강아지 껌을 건네서 ${prompt.priorStreak}일 연속 스트릭을 이어갔어요!"
+                        }
+                        android.widget.Toast.makeText(
+                            rootContext,
+                            feedback,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                        stampScope.launch {
+                            FriendStreakRepository.notifyMorningStamp(
+                                context = rootContext,
+                                currentUser = com.example.itv.composition.AuthComposition.authRepository.currentUser.value,
+                                date = prompt.date,
+                                tier = prompt.tier
+                            )
+                        }
+                    } else {
+                        android.widget.Toast.makeText(
+                            rootContext,
+                            "보유한 강아지 껌 또는 포인트가 부족해 이어갈 수 없었어요.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    applied
+                }
             },
             onFinished = {
                 closeRitualOverlay()
@@ -1214,7 +1526,141 @@ fun ItvMainScreen(
     pendingMilestoneCelebration?.let { grant ->
         StreakMilestoneCelebrationDialog(
             grant = grant,
+            onOpenInkStyles = {
+                val streak = maxOf(grant.resultingStreak, CalendarRewardStore.getSnapshot(rootContext).bestStreak)
+                pendingMilestoneCelebration = null
+                milestoneInkDialogStreak = streak
+            },
             onDismiss = { pendingMilestoneCelebration = null }
+        )
+    }
+
+    milestoneInkDialogStreak?.let { highestStreak ->
+        val inkFlow by StampInkStyleStore.state.collectAsState()
+        val inkState = inkFlow ?: remember(rootContext, highestStreak) {
+            StampInkStyleStore.getState(rootContext, highestStreak)
+        }
+        val selectedCharacter = remember(rootContext) { DailyStampPrefs.getSelectedCharacter(rootContext) }
+        StampInkStyleDialog(
+            highestStreak = highestStreak,
+            selectedStyle = inkState.selectedStyle,
+            unlockedStyleIds = inkState.unlockedStyleIds,
+            isTestPreview = false,
+            character = selectedCharacter,
+            onSelectStyle = { style ->
+                val applied = StampInkStyleStore.selectStyle(rootContext, style, highestStreak)
+                if (applied) {
+                    android.widget.Toast.makeText(
+                        rootContext,
+                        "${style.emoji} '${style.title}'가 적용되었어요!",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onDismiss = { milestoneInkDialogStreak = null }
+        )
+    }
+
+    if (showLevelRewardsDialog) {
+        val rewardFlow by UserRewardStore.rewardState.collectAsState()
+        val currentUserReward = rewardFlow ?: remember(rootContext) { UserRewardStore.getReward(rootContext) }
+        val customFlow by LevelRewardStore.customization.collectAsState()
+        val custom = customFlow ?: remember(rootContext) { LevelRewardStore.getCustomization(rootContext) }
+        val perks = remember(currentUserReward.currentLevel, custom) {
+            LevelRewardPolicy.buildPerks(
+                level = currentUserReward.currentLevel,
+                selectedTitleLevel = custom.selectedTitleLevel,
+                selectedFrameId = custom.selectedFrameId
+            )
+        }
+        LevelRewardsDialog(
+            userReward = currentUserReward,
+            equippedTitleLevel = perks.equippedTitleMilestone.requiredLevel,
+            equippedFrame = perks.equippedFrame,
+            isTestPreview = false,
+            onSelectTitle = { requiredLevel ->
+                if (LevelRewardStore.selectTitle(rootContext, requiredLevel, currentUserReward.currentLevel)) {
+                    val m = LevelRewardPolicy.MILESTONES.firstOrNull { it.requiredLevel == requiredLevel }
+                    Toast.makeText(
+                        rootContext,
+                        "${m?.titleEmoji.orEmpty()} '${m?.title.orEmpty()}' 칭호를 장착했어요!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    stampScope.launch {
+                        runCatching {
+                            FriendStreakRepository.syncFromLocalStores(
+                                context = rootContext,
+                                currentUser = AuthComposition.authRepository.currentUser.value,
+                                forceRefresh = true
+                            )
+                        }
+                    }
+                }
+            },
+            onSelectFrame = { frame ->
+                if (LevelRewardStore.selectProfileFrame(rootContext, frame, currentUserReward.currentLevel)) {
+                    Toast.makeText(
+                        rootContext,
+                        "${frame.emoji} '${frame.title}' 테두리를 장착했어요!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    stampScope.launch {
+                        runCatching {
+                            FriendStreakRepository.syncFromLocalStores(
+                                context = rootContext,
+                                currentUser = AuthComposition.authRepository.currentUser.value,
+                                forceRefresh = true
+                            )
+                        }
+                    }
+                }
+            },
+            onOpenRewardGuide = {
+                showLevelRewardsDialog = false
+                appGuideInitialPage = 1
+                appGuideIsReplay = true
+                showAppGuideDialog = true
+            },
+            onDismiss = { showLevelRewardsDialog = false }
+        )
+    }
+
+    if (showAppGuideDialog) {
+        AppGuideTutorialDialog(
+            initialPage = appGuideInitialPage,
+            isReplay = appGuideIsReplay,
+            onDismiss = {
+                AppGuideTutorialPrefs.markSeen(rootContext)
+                showAppGuideDialog = false
+            }
+        )
+    }
+
+    if (showHomeWidgetDialog) {
+        com.example.itv.presentation.widget.HomeWidgetGuideDialog(
+            onDismiss = { showHomeWidgetDialog = false }
+        )
+    }
+
+    val activeLevelUp = pendingLevelUp
+    if (
+        activeLevelUp != null &&
+        activeStampRitual == null &&
+        pendingMilestoneCelebration == null &&
+        pendingAmbiguousSleep == null &&
+        milestoneInkDialogStreak == null &&
+        !showLevelRewardsDialog &&
+        !showAppGuideDialog
+    ) {
+        LevelUpCelebrationOverlay(
+            event = activeLevelUp,
+            onOpenRewardsCatalog = {
+                LevelRewardStore.consumePendingLevelUp()
+                showLevelRewardsDialog = true
+            },
+            onDismiss = {
+                LevelRewardStore.consumePendingLevelUp()
+            }
         )
     }
     }
@@ -1224,12 +1670,14 @@ fun ItvMainScreen(
 @Composable
 private fun SleepTabScreen(
     isActive: Boolean,
-    listState: androidx.compose.foundation.lazy.LazyListState,
+    refreshTrigger: Int,
+    onOpenAmbiguousSleep: (AmbiguousSleepPromptData) -> Unit,
     onSleepDataChanged: () -> Unit
 ) {
     SleepEstimationTabContent(
         isTabActive = isActive,
-        listState = listState,
+        refreshTrigger = refreshTrigger,
+        onOpenAmbiguousSleep = onOpenAmbiguousSleep,
         onSleepDataChanged = onSleepDataChanged
     )
 }
@@ -1287,16 +1735,30 @@ private fun CharacterScreen(
     isActive: Boolean,
     calendarReloadVersion: Int,
     stampRefreshVersion: Int,
-    daySyncTick: Int
+    daySyncTick: Int,
+    onOpenLevelRewards: () -> Unit,
+    onOpenAppShop: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val rewardFlow = remember { UserRewardStore.rewardState }
     val currentReward by rewardFlow.collectAsState()
     val userReward = currentReward ?: remember { UserRewardStore.getReward(context) }
 
-    val equipFlow = remember { UserEquipStore.equipState }
-    val currentEquip by equipFlow.collectAsState()
-    val equippedItems = if (currentEquip.isNotEmpty()) currentEquip else remember { UserEquipStore.getEquipped(context) }
+    val levelCustomFlow = remember { LevelRewardStore.customization }
+    val currentLevelCustom by levelCustomFlow.collectAsState()
+    val levelCustom = currentLevelCustom ?: remember { LevelRewardStore.getCustomization(context) }
+    val levelPerks = remember(userReward.currentLevel, levelCustom) {
+        LevelRewardPolicy.buildPerks(
+            level = userReward.currentLevel,
+            selectedTitleLevel = levelCustom.selectedTitleLevel,
+            selectedFrameId = levelCustom.selectedFrameId
+        )
+    }
+
+    val calendarRewardState by CalendarRewardStore.state.collectAsState()
+    val calendarSnapshot = calendarRewardState ?: remember { CalendarRewardStore.getSnapshot(context) }
+    val isPlusActive = com.example.itv.infrastructure.subscription.SubscriptionEntitlementStore.rememberIsPlusActive()
+    var showCompanionPlusDialog by remember { mutableStateOf(false) }
 
     // 어제 캘린더 등급을 불러와 캐릭터의 기본 표정으로 연동
     val initialYesterdayTier = remember {
@@ -1347,13 +1809,10 @@ private fun CharacterScreen(
     val previewMood = previewMoodName?.let { name -> PuppyMood.entries.firstOrNull { it.name == name } }
     val activeMood = previewMood ?: yesterdayMood ?: PuppyMood.SMILE
 
-    var selectedSlot by remember { mutableStateOf(EquipSlot.HAT) }
-    val slotItems = remember(selectedSlot) { EquipCatalog.getItemsForSlot(selectedSlot) }
-
     Column(
         modifier = Modifier.fillMaxSize()
     ) {
-        // 상단: 캐릭터 피팅룸, 5단계 표정 선택 바, 레벨/경험치 영역
+        // 상단: 동반자 캐릭터 무대(코디 칸 제거로 넓고 깔끔하게), 5단계 표정 선택 바, 레벨/경험치 카드
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1361,37 +1820,27 @@ private fun CharacterScreen(
                 .padding(top = 8.dp, bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 캐릭터 + 5개 코디 장착 슬롯 (코디 슬롯 안쪽 안전 영역에 캐릭터를 배치해 점프·자세 변경 시에도 겹침 방지)
-            BoxWithConstraints(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                val slotSize = 54.dp
-                val topEdgePadding = 2.dp
-                val sideEdgePadding = 14.dp
-                val safeTop = topEdgePadding + slotSize + 6.dp
-                val safeSide = sideEdgePadding + slotSize + 6.dp
-                val safeWidth = (maxWidth - safeSide * 2f).coerceAtLeast(152.dp)
-                val safeHeight = (maxHeight - safeTop - 4.dp).coerceAtLeast(136.dp)
-                val midSlotTop = (safeTop + safeHeight * 0.22f - slotSize / 2f).coerceAtLeast(safeTop)
-                val botSlotTop = (safeTop + safeHeight * 0.72f - slotSize / 2f).coerceAtLeast(midSlotTop + slotSize + 10.dp)
-
-                // Piece 4: Full illustrated seasonal trees & cozy ground hill behind the puppy
+                // 계절 배경 나무·언덕 무대
                 if (isActive) {
                     ItvCharacterSeasonalStageBackdrop(modifier = Modifier.fillMaxSize())
                 }
 
-                // 중앙 안전 무대: 5가지 표정/자세와 4초 모션이 코디 슬롯 영역 밖으로 겹치지 않도록 배치
+                // 중앙 캐릭터 무대 (터치하면 현재 표정 모션 다시 재생)
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = safeTop)
-                        .size(width = safeWidth, height = safeHeight),
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(0.74f)
+                        .fillMaxHeight(0.92f)
+                        .padding(bottom = 4.dp),
                     contentAlignment = Alignment.BottomCenter
                 ) {
                     EquippedPuppyMascot(
-                        equippedItems = equippedItems,
+                        equippedItems = emptyMap(),
                         mood = activeMood,
                         replayKey = moodReplayKey,
                         showGroundShadow = true,
@@ -1404,76 +1853,6 @@ private fun CharacterScreen(
                             ) {
                                 moodReplayKey++
                             }
-                    )
-                }
-
-                // 1. 모자 (상단 중앙)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = topEdgePadding)
-                ) {
-                    EquipSlotCard(
-                        slot = EquipSlot.HAT,
-                        equippedItem = equippedItems[EquipSlot.HAT],
-                        isSelected = selectedSlot == EquipSlot.HAT,
-                        onClick = { selectedSlot = EquipSlot.HAT }
-                    )
-                }
-
-                // 2. 안경 (상단 좌측)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = sideEdgePadding, top = midSlotTop)
-                ) {
-                    EquipSlotCard(
-                        slot = EquipSlot.GLASSES,
-                        equippedItem = equippedItems[EquipSlot.GLASSES],
-                        isSelected = selectedSlot == EquipSlot.GLASSES,
-                        onClick = { selectedSlot = EquipSlot.GLASSES }
-                    )
-                }
-
-                // 3. 코와 입 (상단 우측)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(end = sideEdgePadding, top = midSlotTop)
-                ) {
-                    EquipSlotCard(
-                        slot = EquipSlot.NOSE_MOUTH,
-                        equippedItem = equippedItems[EquipSlot.NOSE_MOUTH],
-                        isSelected = selectedSlot == EquipSlot.NOSE_MOUTH,
-                        onClick = { selectedSlot = EquipSlot.NOSE_MOUTH }
-                    )
-                }
-
-                // 4. 옷 (하단 좌측)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = sideEdgePadding, top = botSlotTop)
-                ) {
-                    EquipSlotCard(
-                        slot = EquipSlot.CLOTHES,
-                        equippedItem = equippedItems[EquipSlot.CLOTHES],
-                        isSelected = selectedSlot == EquipSlot.CLOTHES,
-                        onClick = { selectedSlot = EquipSlot.CLOTHES }
-                    )
-                }
-
-                // 5. 신발 (하단 우측)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(end = sideEdgePadding, top = botSlotTop)
-                ) {
-                    EquipSlotCard(
-                        slot = EquipSlot.SHOES,
-                        equippedItem = equippedItems[EquipSlot.SHOES],
-                        isSelected = selectedSlot == EquipSlot.SHOES,
-                        onClick = { selectedSlot = EquipSlot.SHOES }
                     )
                 }
             }
@@ -1492,7 +1871,7 @@ private fun CharacterScreen(
 
             Spacer(Modifier.height(8.dp))
 
-            // 캐릭터 레벨 및 경험치 게이지
+            // 캐릭터 레벨 및 경험치 게이지 (클릭 시 레벨별 칭호·프로필 테두리·보상 창 열기)
             val isDarkExp = LocalDarkTheme.current
             ItvTactileCard(
                 shape = RoundedCornerShape(18.dp),
@@ -1505,26 +1884,23 @@ private fun CharacterScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
+                    .clickable(onClick = onOpenLevelRewards)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .itvSeasonalSignboardSurface(
+                            accent = SeasonalSurfaceAccent.WIDE_BAR,
+                            cornerRadius = 18.dp
+                        )
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = ItvGreen
-                    ) {
-                        Text(
-                            text = "Lv.${userReward.currentLevel}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
+                    LevelProfileAvatar(
+                        frame = levelPerks.equippedFrame,
+                        size = 46.dp
+                    )
 
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -1532,14 +1908,53 @@ private fun CharacterScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f, fill = false)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ItvGreen
+                                ) {
+                                    Text(
+                                        text = "Lv.${userReward.currentLevel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                                LevelTitleChip(
+                                    emoji = levelPerks.equippedTitleMilestone.titleEmoji,
+                                    title = levelPerks.equippedTitleMilestone.title,
+                                    frame = levelPerks.equippedFrame,
+                                    compact = true
+                                )
+                            }
                             Text(
-                                text = "경험치",
+                                text = "보상 ›",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = ItvGreen
+                            )
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "개껌 ${calendarSnapshot.streakShieldCount}/${levelPerks.maxDogChews}개 · 포인트 +${levelPerks.pointBonusPercent}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "${userReward.currentLevelExp} / ${userReward.nextLevelExpRequired} EXP (${(userReward.progressPercent * 100).toInt()}%)",
+                                text = "${userReward.currentLevelExp}/${userReward.nextLevelExpRequired} EXP",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = ItvGreen
                             )
@@ -1559,11 +1974,11 @@ private fun CharacterScreen(
             }
         }
 
-        // 하단: 한 화면에 약 3줄 정도만 보이고 스크롤하여 내려볼 수 있는 5X8 (40칸) 인벤토리
+        // 하단: 추후 추가될 동반자 캐릭터 슬롯 시트 (기존 코디 보관함 대체)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(245.dp),
+                .height(238.dp),
             shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(2.dp, ItvInkBorder),
@@ -1572,11 +1987,11 @@ private fun CharacterScreen(
             Column(
                 modifier = Modifier.fillMaxSize()
             ) {
-                // 인벤토리 상단 헤더
+                // 헤더: 동반자 캐릭터 슬롯 + 보유 포인트 상점 바로가기
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1584,167 +1999,226 @@ private fun CharacterScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Text(
+                            text = "🐾 동반자 캐릭터",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = ItvGreen
+                        )
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = ItvMint
+                            shape = RoundedCornerShape(999.dp),
+                            color = ItvMint,
+                            border = BorderStroke(1.dp, ItvLine)
                         ) {
                             Text(
-                                text = selectedSlot.label,
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "1 / 4",
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = ItvGreen,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
-                        Text(
-                            text = "보관함",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = ItvGreen
-                        )
-                        Text(
-                            text = "(${slotItems.size}/40)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        onClick = { onOpenAppShop(0) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = ItvMint.copy(alpha = 0.7f),
+                        border = BorderStroke(1.2.dp, ItvGreen)
                     ) {
-                        // 현재 슬롯에 장착된 아이템이 있으면 [착용 해제] 버튼 노출
-                        val equippedInThisSlot = equippedItems[selectedSlot]
-                        if (equippedInThisSlot != null) {
-                            Surface(
-                                onClick = {
-                                    UserEquipStore.unequip(context, selectedSlot)
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f))
-                            ) {
-                                Text(
-                                    text = "착용 해제",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = ItvMint.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, ItvLine)
-                        ) {
-                            Text(
-                                text = "${userReward.currentPoints} P 보유",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = ItvGreen,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
+                        Text(
+                            text = "🪙 ${userReward.currentPoints} P · 상점 ▸",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ItvGreen,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
                     }
                 }
 
                 HorizontalDivider(color = ItvLine.copy(alpha = 0.6f))
 
-                // 5열 x 8행 = 40칸 스크롤 그리드 (key 지정 및 뷰 레이아웃 최적화로 60fps 부드러운 스크롤 제공)
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(5),
+                // 2 x 2 동반자 캐릭터 슬롯 (기본 강아지 + 추후 ITV Plus로 확장될 캐릭터 슬롯)
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(
-                        count = 40,
-                        key = { index -> "equip_slot_${selectedSlot.name}_$index" }
-                    ) { index ->
-                        val item = slotItems.getOrNull(index)
-                        if (item != null) {
-                            val isEquipped = equippedItems[selectedSlot]?.id == item.id
-                            Surface(
-                                onClick = {
-                                    UserEquipStore.toggleEquip(context, item)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isEquipped) ItvMint else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    if (isEquipped) 2.dp else 1.2.dp,
-                                    if (isEquipped) ItvGreen else ItvLine
-                                ),
-                                shadowElevation = if (isEquipped) 3.dp else 0.5.dp,
-                                modifier = Modifier.aspectRatio(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize().padding(3.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Image(
-                                            painter = painterResource(item.iconRes),
-                                            contentDescription = item.name,
-                                            modifier = Modifier.size(28.dp),
-                                            contentScale = ContentScale.Fit
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = item.name,
-                                            fontSize = 9.sp,
-                                            fontWeight = if (isEquipped) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isEquipped) ItvGreen else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-
-                                    if (isEquipped) {
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = ItvGreen,
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(2.dp)
-                                        ) {
-                                            Text(
-                                                text = "착용",
-                                                fontSize = 7.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CompanionCharacterSlotCard(
+                            name = "다정한 강아지",
+                            subtitle = "기본 파트너",
+                            badgeText = "함께하는 중",
+                            isEquipped = true,
+                            isLocked = false,
+                            emoji = null,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            onClick = {
+                                moodReplayKey++
                             }
+                        )
+                        CompanionCharacterSlotCard(
+                            name = "나른한 고양이",
+                            subtitle = "ITV Plus 예정",
+                            badgeText = "준비 중",
+                            isEquipped = false,
+                            isLocked = true,
+                            emoji = "🐱",
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            onClick = { showCompanionPlusDialog = true }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CompanionCharacterSlotCard(
+                            name = "숲속 여우",
+                            subtitle = "ITV Plus 예정",
+                            badgeText = "준비 중",
+                            isEquipped = false,
+                            isLocked = true,
+                            emoji = "🦊",
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            onClick = { showCompanionPlusDialog = true }
+                        )
+                        CompanionCharacterSlotCard(
+                            name = "달빛 토끼",
+                            subtitle = "ITV Plus 예정",
+                            badgeText = "준비 중",
+                            isEquipped = false,
+                            isLocked = true,
+                            emoji = "🐰",
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            onClick = { showCompanionPlusDialog = true }
+                        )
+                    }
+                    Text(
+                        text = if (isPlusActive) {
+                            "✦ ITV Plus 활성 중 · 새 동반자 캐릭터가 추가되면 바로 함께할 수 있어요!"
                         } else {
-                            // 빈 보관함 칸: 불필요한 터치 리플/인터랙션 생성 방지 및 가벼운 Box 기반 렌더링으로 최적화
-                            Box(
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(ItvInsetSurface)
-                                    .border(1.dp, ItvLine.copy(alpha = 0.65f), RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "${index + 1}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                                )
-                            }
-                        }
+                            "앞으로 새로운 동반자 캐릭터들이 이곳 슬롯에 차근차근 추가될 예정이에요!"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCompanionPlusDialog) {
+        com.example.itv.presentation.shop.ItvPlusBenefitsDialog(
+            isPlusActive = isPlusActive,
+            onDismiss = { showCompanionPlusDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun CompanionCharacterSlotCard(
+    name: String,
+    subtitle: String,
+    badgeText: String,
+    isEquipped: Boolean,
+    isLocked: Boolean,
+    emoji: String?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(15.dp),
+        color = if (isEquipped) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else ItvInsetSurface,
+        border = BorderStroke(
+            width = if (isEquipped) 2.dp else 1.2.dp,
+            color = if (isEquipped) ItvGreen else ItvLine
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (isEquipped) ItvCardSurface else MaterialTheme.colorScheme.surface)
+                    .border(
+                        width = 1.2.dp,
+                        color = if (isEquipped) ItvGreen else ItvLine,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (emoji == null) {
+                    PuppyFaceMascot(modifier = Modifier.size(30.dp))
+                } else {
+                    Text(
+                        text = emoji,
+                        fontSize = 18.sp,
+                        modifier = Modifier.alpha(if (isLocked) 0.55f else 1f)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = name,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isLocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isEquipped) ItvGreen else ItvCardSurface,
+                        border = if (isEquipped) null else BorderStroke(0.8.dp, ItvLine)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isEquipped) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                    if (!isEquipped) {
+                        Text(
+                            text = subtitle,
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -1797,6 +2271,16 @@ private fun PuppyMoodSelectorBar(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (!isSelected) {
+                                Modifier.itvSeasonalSignboardSurface(
+                                    accent = SeasonalSurfaceAccent.COMPACT_PILL,
+                                    cornerRadius = 14.dp
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(vertical = 5.dp, horizontal = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1844,78 +2328,134 @@ private fun PuppyMoodSelectorBar(
 }
 
 @Composable
-private fun EquipSlotCard(
-    slot: EquipSlot,
-    equippedItem: EquipItem?,
-    isSelected: Boolean,
-    onClick: () -> Unit
-) {
-    ItvTactileButton(
-        onClick = onClick,
-        modifier = Modifier.size(56.dp, 56.dp),
-        shape = RoundedCornerShape(14.dp),
-        containerColor = if (isSelected) ItvMint else MaterialTheme.colorScheme.surface,
-        borderColor = if (isSelected) ItvGreen else ItvInkBorder,
-        shadowColor = if (isSelected) ItvGreen else ItvInkShadow,
-        borderWidth = if (isSelected) 2.dp else 1.5.dp,
-        shadowOffsetX = 1.dp,
-        shadowOffsetY = 2.5.dp
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize().padding(4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (equippedItem != null) {
-                Image(
-                    painter = painterResource(equippedItem.iconRes),
-                    contentDescription = equippedItem.name,
-                    modifier = Modifier.size(34.dp),
-                    contentScale = ContentScale.Fit
+private fun ShopTabIcon(color: Color) {
+    Spacer(
+        modifier = Modifier
+            .size(26.dp)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val strokeWidth = 1.8.dp.toPx()
+                val strokeStyle = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = strokeWidth,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round
                 )
-            } else {
-                Text(
-                    text = slot.label,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isSelected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
-                )
+                // 상점 차양(어닝) + 본체 외곽선
+                val awningPath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.14f, h * 0.42f)
+                    lineTo(w * 0.22f, h * 0.20f)
+                    lineTo(w * 0.78f, h * 0.20f)
+                    lineTo(w * 0.86f, h * 0.42f)
+                    close()
+                }
+                val bodyPath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.22f, h * 0.42f)
+                    lineTo(w * 0.22f, h * 0.82f)
+                    quadraticTo(w * 0.22f, h * 0.85f, w * 0.26f, h * 0.85f)
+                    lineTo(w * 0.74f, h * 0.85f)
+                    quadraticTo(w * 0.78f, h * 0.85f, w * 0.78f, h * 0.82f)
+                    lineTo(w * 0.78f, h * 0.42f)
+                }
+                val windowPath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.40f, h * 0.85f)
+                    lineTo(w * 0.40f, h * 0.62f)
+                    lineTo(w * 0.60f, h * 0.62f)
+                    lineTo(w * 0.60f, h * 0.85f)
+                }
+                onDrawBehind {
+                    drawPath(path = awningPath, color = color, style = strokeStyle)
+                    drawPath(path = bodyPath, color = color, style = strokeStyle)
+                    drawPath(path = windowPath, color = color, style = strokeStyle)
+                    drawLine(
+                        color = color,
+                        start = Offset(w * 0.41f, h * 0.20f),
+                        end = Offset(w * 0.38f, h * 0.42f),
+                        strokeWidth = strokeWidth * 0.85f
+                    )
+                    drawLine(
+                        color = color,
+                        start = Offset(w * 0.59f, h * 0.20f),
+                        end = Offset(w * 0.62f, h * 0.42f),
+                        strokeWidth = strokeWidth * 0.85f
+                    )
+                }
             }
-        }
-    }
+    )
+}
+
+@Composable
+private fun HomeTabIcon(color: Color) {
+    Spacer(
+        modifier = Modifier
+            .size(26.dp)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val strokeWidth = 1.8.dp.toPx()
+                val strokeStyle = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = strokeWidth,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round
+                )
+                val roofPath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.14f, h * 0.48f)
+                    lineTo(w * 0.50f, h * 0.16f)
+                    lineTo(w * 0.86f, h * 0.48f)
+                }
+                val houseBodyPath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.24f, h * 0.43f)
+                    lineTo(w * 0.24f, h * 0.82f)
+                    quadraticTo(w * 0.24f, h * 0.85f, w * 0.28f, h * 0.85f)
+                    lineTo(w * 0.72f, h * 0.85f)
+                    quadraticTo(w * 0.76f, h * 0.85f, w * 0.76f, h * 0.82f)
+                    lineTo(w * 0.76f, h * 0.43f)
+                }
+                val doorPath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.42f, h * 0.85f)
+                    lineTo(w * 0.42f, h * 0.63f)
+                    quadraticTo(w * 0.50f, h * 0.57f, w * 0.58f, h * 0.63f)
+                    lineTo(w * 0.58f, h * 0.85f)
+                }
+                onDrawBehind {
+                    drawPath(path = roofPath, color = color, style = strokeStyle)
+                    drawPath(path = houseBodyPath, color = color, style = strokeStyle)
+                    drawPath(path = doorPath, color = color, style = strokeStyle)
+                }
+            }
+    )
 }
 
 @Composable
 private fun SleepTabIcon(color: Color) {
     Spacer(
         modifier = Modifier
-            .size(28.dp)
+            .size(26.dp)
             .drawWithCache {
                 val w = size.width
                 val h = size.height
-                val strokeWidth = 1.7.dp.toPx()
+                val strokeWidth = 1.8.dp.toPx()
                 val moonPath = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(w * 0.56f, h * 0.16f)
+                    moveTo(w * 0.56f, h * 0.15f)
                     cubicTo(
-                        w * 0.25f, h * 0.18f,
-                        w * 0.14f, h * 0.52f,
-                        w * 0.34f, h * 0.74f
+                        w * 0.24f, h * 0.18f,
+                        w * 0.13f, h * 0.53f,
+                        w * 0.34f, h * 0.75f
                     )
                     cubicTo(
-                        w * 0.52f, h * 0.90f,
-                        w * 0.80f, h * 0.82f,
-                        w * 0.84f, h * 0.62f
+                        w * 0.52f, h * 0.91f,
+                        w * 0.81f, h * 0.83f,
+                        w * 0.85f, h * 0.62f
                     )
                     cubicTo(
-                        w * 0.64f, h * 0.68f,
+                        w * 0.65f, h * 0.68f,
                         w * 0.44f, h * 0.54f,
-                        w * 0.46f, h * 0.34f
+                        w * 0.46f, h * 0.33f
                     )
                     cubicTo(
-                        w * 0.47f, h * 0.26f,
-                        w * 0.51f, h * 0.20f,
-                        w * 0.56f, h * 0.16f
+                        w * 0.47f, h * 0.25f,
+                        w * 0.51f, h * 0.19f,
+                        w * 0.56f, h * 0.15f
                     )
                     close()
                 }
@@ -1924,14 +2464,14 @@ private fun SleepTabIcon(color: Color) {
                     cap = androidx.compose.ui.graphics.StrokeCap.Round,
                     join = androidx.compose.ui.graphics.StrokeJoin.Round
                 )
-                val s1x = w * 0.74f
+                val s1x = w * 0.75f
                 val s1y = h * 0.26f
                 val s1r = w * 0.08f
                 val star1HStart = Offset(s1x - s1r, s1y)
                 val star1HEnd = Offset(s1x + s1r, s1y)
                 val star1VStart = Offset(s1x, s1y - s1r)
                 val star1VEnd = Offset(s1x, s1y + s1r)
-                val star2Center = Offset(w * 0.66f, h * 0.43f)
+                val star2Center = Offset(w * 0.67f, h * 0.43f)
                 onDrawBehind {
                     drawPath(path = moonPath, color = color, style = strokeStyle)
                     drawLine(color, star1HStart, star1HEnd, strokeWidth * 0.85f)
@@ -1950,6 +2490,8 @@ private fun HomeSettingsDrawer(
     onOpenGoals: () -> Unit,
     onOpenAccountSettings: () -> Unit,
     onOpenCoachingSettings: () -> Unit,
+    onOpenHomeWidgetGuide: () -> Unit,
+    onOpenAppGuide: () -> Unit,
     onOpenSupportCenter: () -> Unit,
     onOpenAdminSupportCenter: () -> Unit
 ) {
@@ -1964,6 +2506,9 @@ private fun HomeSettingsDrawer(
     val supportInquiries by SupportInquiryStore.inquiries.collectAsState()
     val unreadReplyCount = remember(supportInquiries) { supportInquiries.count { it.hasUnreadReply } }
     val isSupportAdmin by SupportInquiryStore.isAdmin.collectAsState()
+    val hasHomeWidget = remember(open) {
+        com.example.itv.infrastructure.widget.ItvWidgetUpdater.hasActiveWidgets(context)
+    }
 
     LaunchedEffect(open) {
         if (open) {
@@ -2009,13 +2554,13 @@ private fun HomeSettingsDrawer(
                     ) {
                         UserThemeStore.toggleDarkMode(context)
                     }
-                    val currentSeasonMode = UserThemeStore.rememberSeasonMode()
-                    val resolvedSeason = UserThemeStore.resolveActiveSeason(currentSeasonMode)
                     DrawerSettingItem(
-                        "계절 배경: ${currentSeasonMode.label} (${resolvedSeason.emoji})",
-                        "현재 ${resolvedSeason.label} 분위기 적용 중 · 탭하여 계절 전환"
+                        title = "🐾 홈 화면 위젯",
+                        detail = "2×2 강아지 5단계 표정·스트릭 위젯 안내 및 바로 추가",
+                        badgeText = if (hasHomeWidget) "사용 중" else "추천"
                     ) {
-                        UserThemeStore.cycleSeasonMode(context)
+                        onClose()
+                        onOpenHomeWidgetGuide()
                     }
                     if (com.example.itv.infrastructure.jev.JevFeature.available()) DrawerSettingItem("Jev 공동 테스트", "임계값·수동 요청·판단 기록·평가") {
                         onClose()
@@ -2049,6 +2594,13 @@ private fun HomeSettingsDrawer(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
+                    DrawerSettingItem(
+                        title = "이용 가이드",
+                        detail = "휴식 미션·자율 조절 보상·도장 안내 다시 보기"
+                    ) {
+                        onClose()
+                        onOpenAppGuide()
+                    }
                     DrawerSettingItem(
                         title = "고객센터",
                         detail = "자주 묻는 질문(FAQ) · 1:1 문의 · 내 문의 내역",
@@ -2175,6 +2727,20 @@ private fun CoachingChoiceNavigationEffect(
 }
 
 @Composable
+private fun SleepSelectionNavigationEffect(
+    onOpenSleepSelection: (String) -> Unit,
+) {
+    val latestOnOpen by rememberUpdatedState(onOpenSleepSelection)
+    val req by SleepSelectionNavigationBus.request.collectAsState()
+    LaunchedEffect(req.nonce) {
+        val dateIso = req.wakeDateIso ?: return@LaunchedEffect
+        if (SleepSelectionNavigationBus.consumeRequest(req.nonce)) {
+            latestOnOpen(dateIso)
+        }
+    }
+}
+
+@Composable
 private fun CoachingNotificationChoiceDialogHost(
     onDismiss: () -> Unit,
 ) {
@@ -2289,9 +2855,12 @@ private fun HomeMailboxTopBarButton(
 ) {
     val isDark = LocalDarkTheme.current
     val letters by WeeklyMailboxStore.letters.collectAsState()
+    val walkPostcards by WalkPostcardStore.postcards.collectAsState()
     val surveyState by UserSurveyStore.state.collectAsState()
-    val unreadCount = remember(letters, surveyState.hasUnreadNotice) {
-        letters.count { !it.isRead } + if (surveyState.hasUnreadNotice) 1 else 0
+    val unreadCount = remember(letters, walkPostcards, surveyState.hasUnreadNotice) {
+        letters.count { !it.isRead } +
+            walkPostcards.count { !it.isRead } +
+            if (surveyState.hasUnreadNotice) 1 else 0
     }
 
     Box(modifier = Modifier.size(60.dp)) {
@@ -2308,7 +2877,12 @@ private fun HomeMailboxTopBarButton(
             shadowOffsetY = 3.dp,
         ) {
             Column(
-                Modifier.fillMaxSize(),
+                Modifier
+                    .fillMaxSize()
+                    .itvSeasonalSignboardSurface(
+                        accent = SeasonalSurfaceAccent.SUBTLE_TILE,
+                        cornerRadius = 16.dp
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -2359,9 +2933,13 @@ private fun WeeklyMailboxDialogHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val letters by WeeklyMailboxStore.letters.collectAsState()
+    val walkPostcards by WalkPostcardStore.postcards.collectAsState()
+    val totalWalkCount by WalkPostcardStore.totalWalkCount.collectAsState()
+    val totalRestSeconds by WalkPostcardStore.totalRestSeconds.collectAsState()
     val surveyState by UserSurveyStore.state.collectAsState()
     LaunchedEffect(Unit) {
         UserSurveyStore.load(context)
+        WalkPostcardStore.loadIfNeeded(context)
     }
     val notices = remember(surveyState) {
         listOf(UserSurveyStore.buildMailboxSurveyNotice(surveyState))
@@ -2369,9 +2947,17 @@ private fun WeeklyMailboxDialogHost(
     WeeklyMailboxDialog(
         letters = letters,
         notices = notices,
+        walkPostcards = walkPostcards,
+        totalWalkCount = totalWalkCount,
+        totalRestSecondsForWalk = totalRestSeconds,
         onMarkAsRead = { letterId ->
             scope.launch {
                 WeeklyMailboxStore.markAsRead(context, letterId)
+            }
+        },
+        onMarkPostcardAsRead = { postcardId ->
+            scope.launch {
+                WalkPostcardStore.markAsRead(context, postcardId)
             }
         },
         onMarkNoticeAsRead = { noticeId ->
@@ -2421,7 +3007,12 @@ private fun HomeFriendsTopBarButton(
             shadowOffsetY = 3.dp,
         ) {
             Column(
-                Modifier.fillMaxSize(),
+                Modifier
+                    .fillMaxSize()
+                    .itvSeasonalSignboardSurface(
+                        accent = SeasonalSurfaceAccent.SUBTLE_TILE,
+                        cornerRadius = 16.dp
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {

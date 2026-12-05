@@ -802,7 +802,7 @@ internal object MonthlyUsageArchiveStore {
                 if (!d.isBefore(cutoffDate) && !d.isAfter(today) && daySessions.isNotEmpty()) {
                     val totalSfMs = daySessions.sumOf { it.durationMs }
                     val totalSwipes = daySessions.sumOf { it.swipes.toLong() }
-                    val avgSessionMs = ShortformPersonalStatsStore.calculateRepresentativeSessionMs(daySessions)
+                    val avgSessionMs = ShortformPersonalStatsStore.calculateAverageSessionMs(daySessions)
                     val maxSessionMs = daySessions.maxOfOrNull { it.durationMs }
                     val spm = if (totalSfMs >= 30_000L && totalSwipes > 0L) {
                         totalSwipes.toDouble() / (totalSfMs / 60_000.0)

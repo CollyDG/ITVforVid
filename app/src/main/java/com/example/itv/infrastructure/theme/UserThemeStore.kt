@@ -124,9 +124,6 @@ object UserThemeStore {
 
     @Composable
     fun rememberSeasonMode(): SeasonThemeMode {
-        val context = LocalContext.current
-        initialize(context)
-        val mode by seasonModeState.collectAsState()
-        return mode
+        return com.example.itv.infrastructure.customization.AppCustomizationStore.rememberEffectiveSeasonMode()
     }
 }

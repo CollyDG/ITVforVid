@@ -25,6 +25,8 @@ internal object ShortformPersonalStatsStore {
     private const val MIN_REPRESENTATIVE_SESSION_MS = 60_000L
     private const val MIN_PHONE_REPRESENTATIVE_SESSION_MS = 120_000L // 2분 미만 퀵체크(카톡 단답, 메모/알림 확인) 필터링
     private const val SESSION_GRACE_MS = 15_000L
+    private const val IDLE_GAP_WITHOUT_FOREGROUND_MS = 30_000L
+    private const val SCREEN_REWAKE_SPLIT_MS = 15_000L
     internal const val MAX_RETENTION_MONTHS = 6L
     private const val MAX_STORED_SESSIONS = 6_000
 
@@ -415,16 +417,30 @@ internal object ShortformPersonalStatsStore {
         val result = mutableListOf<PhoneSessionRecord>()
         var sessionStart: Long? = null
         var lastActive: Long? = null
-        var activePkg: String? = null
+        var foregroundPkg: String? = null
+        var foregroundStart: Long? = null
         var sfMs = 0L
         var genMs = 0L
+        var lastEventTime = Long.MIN_VALUE
+        var lastEventType: com.example.itv.domain.records.ObservationKind? = null
+        var lastEventPackage: String? = null
+
+        fun creditForeground(until: Long) {
+            val pkg = foregroundPkg ?: return
+            val fgStart = foregroundStart ?: return
+            val dt = (until - fgStart).coerceAtLeast(0L)
+            if (dt > 0L) {
+                if (pkg == PKG_INSTAGRAM || pkg == PKG_YOUTUBE) sfMs += dt else genMs += dt
+            }
+            foregroundStart = until
+        }
 
         fun closeSession(endAt: Long) {
             val start = sessionStart ?: return
             val rawDur = (endAt - start).coerceAtLeast(0L)
-            if (rawDur >= MIN_VALID_SESSION_MS) {
-                val totalAppMs = sfMs + genMs
-                val actualSf = if (totalAppMs > 0L) ((rawDur * (sfMs.toDouble() / totalAppMs)).toLong()).coerceIn(0L, rawDur) else sfMs.coerceAtMost(rawDur)
+            val totalAppMs = sfMs + genMs
+            if (rawDur >= MIN_VALID_SESSION_MS && totalAppMs > 0L) {
+                val actualSf = ((rawDur * (sfMs.toDouble() / totalAppMs)).toLong()).coerceIn(0L, rawDur)
                 val actualGen = (rawDur - actualSf).coerceAtLeast(0L)
                 val weighted = actualSf + (actualGen / 3L)
                 val date = Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -432,62 +448,112 @@ internal object ShortformPersonalStatsStore {
             }
             sessionStart = null
             lastActive = null
-            activePkg = null
+            foregroundPkg = null
+            foregroundStart = null
             sfMs = 0L
             genMs = 0L
         }
 
         for (e in sorted) {
+            if (e.timeStamp == lastEventTime &&
+                e.eventType == lastEventType &&
+                e.packageName == lastEventPackage
+            ) {
+                continue
+            }
+            lastEventTime = e.timeStamp
+            lastEventType = e.eventType
+            lastEventPackage = e.packageName
+
             val t = e.timeStamp
             when (e.eventType) {
-                com.example.itv.domain.records.ObservationKind.SCREEN_INTERACTIVE,
+                com.example.itv.domain.records.ObservationKind.SCREEN_INTERACTIVE -> {
+                    if (sessionStart != null) {
+                        val activeTime = lastActive ?: sessionStart!!
+                        if ((t - activeTime) >= SCREEN_REWAKE_SPLIT_MS) {
+                            // SCREEN_INTERACTIVE fires on OFF->ON; a prior screen-off event was missed.
+                            // Close at last confirmed active timestamp without bridging the screen-off gap.
+                            closeSession(activeTime)
+                            sessionStart = t
+                            lastActive = t
+                        } else {
+                            lastActive = maxOf(activeTime, t)
+                        }
+                    } else {
+                        sessionStart = t
+                        lastActive = t
+                    }
+                }
                 com.example.itv.domain.records.ObservationKind.KEYGUARD_HIDDEN -> {
+                    val activeTime = lastActive
+                    if (sessionStart != null && foregroundPkg == null && activeTime != null &&
+                        (t - activeTime) >= IDLE_GAP_WITHOUT_FOREGROUND_MS
+                    ) {
+                        closeSession(activeTime)
+                    }
                     if (sessionStart == null) {
                         sessionStart = t
                         lastActive = t
+                    } else {
+                        lastActive = maxOf(lastActive ?: t, t)
                     }
                 }
                 com.example.itv.domain.records.ObservationKind.SCREEN_NON_INTERACTIVE,
                 com.example.itv.domain.records.ObservationKind.KEYGUARD_SHOWN,
                 com.example.itv.domain.records.ObservationKind.DEVICE_SHUTDOWN -> {
                     if (sessionStart != null) {
-                        val prev = lastActive ?: sessionStart!!
-                        val dt = (t - prev).coerceAtLeast(0L)
-                        if (dt in 1L..60_000L && activePkg != null) {
-                            if (activePkg == PKG_INSTAGRAM || activePkg == PKG_YOUTUBE) sfMs += dt else genMs += dt
+                        if (foregroundPkg != null) {
+                            creditForeground(t)
+                            foregroundPkg = null
+                            foregroundStart = null
+                            closeSession(t)
+                        } else {
+                            val activeTime = lastActive ?: sessionStart!!
+                            val endAt = if ((t - activeTime) <= IDLE_GAP_WITHOUT_FOREGROUND_MS) t else activeTime
+                            closeSession(endAt)
                         }
-                        closeSession(t)
+                    }
+                }
+                com.example.itv.domain.records.ObservationKind.DEVICE_STARTUP -> {
+                    if (sessionStart != null) {
+                        closeSession(lastActive ?: sessionStart!!)
                     }
                 }
                 com.example.itv.domain.records.ObservationKind.ACTIVITY_RESUMED -> {
+                    val activeTime = lastActive
+                    if (sessionStart != null && foregroundPkg == null && activeTime != null &&
+                        (t - activeTime) >= IDLE_GAP_WITHOUT_FOREGROUND_MS
+                    ) {
+                        closeSession(activeTime)
+                    }
                     if (sessionStart == null) {
                         sessionStart = t
-                        lastActive = t
-                    } else {
-                        val prev = lastActive ?: sessionStart!!
-                        val dt = (t - prev).coerceAtLeast(0L)
-                        if (dt in 1L..60_000L && activePkg != null) {
-                            if (activePkg == PKG_INSTAGRAM || activePkg == PKG_YOUTUBE) sfMs += dt else genMs += dt
-                        }
-                        lastActive = t
+                    } else if (foregroundPkg != null) {
+                        creditForeground(t)
                     }
-                    activePkg = e.packageName
+                    foregroundPkg = e.packageName
+                    foregroundStart = t
+                    lastActive = t
                 }
                 com.example.itv.domain.records.ObservationKind.ACTIVITY_PAUSED -> {
                     if (sessionStart != null) {
-                        val prev = lastActive ?: sessionStart!!
-                        val dt = (t - prev).coerceAtLeast(0L)
-                        if (dt in 1L..60_000L && activePkg != null) {
-                            if (activePkg == PKG_INSTAGRAM || activePkg == PKG_YOUTUBE) sfMs += dt else genMs += dt
+                        if (foregroundPkg != null && (e.packageName == null || foregroundPkg == e.packageName)) {
+                            creditForeground(t)
+                            foregroundPkg = null
+                            foregroundStart = null
+                            lastActive = t
+                        } else if (foregroundPkg == null) {
+                            val activeTime = lastActive ?: sessionStart!!
+                            if ((t - activeTime) <= IDLE_GAP_WITHOUT_FOREGROUND_MS) {
+                                lastActive = t
+                            }
                         }
-                        lastActive = t
                     }
                 }
-                else -> {}
-            }
-            val activeTime = lastActive
-            if (sessionStart != null && activeTime != null && (t - activeTime) >= 30_000L) {
-                closeSession(activeTime)
+                com.example.itv.domain.records.ObservationKind.OTHER -> {
+                    // Ignore non-lifecycle system events (standby bucket, notifications, services, etc.)
+                    // so continuous single-Activity usage (e.g. YouTube video/Shorts) is never prematurely closed.
+                }
             }
         }
         val activeTime = lastActive
@@ -495,6 +561,30 @@ internal object ShortformPersonalStatsStore {
             closeSession(activeTime)
         }
         return result
+    }
+
+    /**
+     * Calculates the arithmetic mean session length for calendar stamp evaluation ("평균 N분"),
+     * excluding micro-sessions under 1 minute (60s) unless all sessions are under 1 minute.
+     */
+    fun calculateAverageSessionMs(
+        sessions: List<SessionRecord>,
+        fallbackMs: Long = 0L,
+        minDurationMs: Long = MIN_REPRESENTATIVE_SESSION_MS
+    ): Long = calculateAverageSessionLengths(sessions.map { it.durationMs }, fallbackMs, minDurationMs)
+
+    fun calculateAverageSessionLengths(
+        durations: List<Long>,
+        fallbackMs: Long = 0L,
+        minDurationMs: Long = MIN_REPRESENTATIVE_SESSION_MS
+    ): Long {
+        val eligible = durations.filter { it >= minDurationMs }
+        val target = when {
+            eligible.isNotEmpty() -> eligible
+            durations.isNotEmpty() -> durations
+            else -> return fallbackMs
+        }
+        return target.average().toLong()
     }
 
     /**

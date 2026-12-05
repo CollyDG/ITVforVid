@@ -26,10 +26,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -37,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.itv.domain.coaching.CharacterIntensity
+import com.example.itv.domain.coaching.DailyDismissPolicy
+import com.example.itv.infrastructure.coaching.DailyDismissStore
 import com.example.itv.infrastructure.coaching.PendingNotificationOffer
 import com.example.itv.presentation.components.ItvCardSurface
 import com.example.itv.presentation.components.ItvGreen
@@ -63,6 +67,10 @@ internal fun CoachingNotificationChoiceDialog(
     onSelectChoice: (choice: String) -> Unit,
 ) {
     val isDark = LocalDarkTheme.current
+    val context = LocalContext.current
+    val dismissStatus = remember(offer.offerId) {
+        DailyDismissStore.getInstance(context).getStatus()
+    }
     val sheetBg = if (isDark) Color(0xFF121C16) else Color(0xFFF7F2E8)
     val badgeBg = when {
         offer.isBedtimeCare -> if (isDark) Color(0xFF28223C) else Color(0xFFEDE7F6)
@@ -292,6 +300,29 @@ internal fun CoachingNotificationChoiceDialog(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+
+                if (!offer.isPreIntervention) {
+                    val hintColor = if (dismissStatus.nextDismissIsFree) {
+                        if (isDark) Color(0xFF9EE6B6) else ItvGreen
+                    } else {
+                        if (isDark) Color(0xFFFFAB91) else Color(0xFFC62828)
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = hintColor.copy(alpha = if (isDark) 0.14f else 0.1f),
+                        border = BorderStroke(0.8.dp, hintColor.copy(alpha = 0.28f)),
+                    ) {
+                        Text(
+                            text = DailyDismissPolicy.notificationDismissHint(dismissStatus),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = hintColor,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         )
                     }
                 }

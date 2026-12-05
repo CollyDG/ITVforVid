@@ -11,14 +11,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import android.os.SystemClock
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,9 +32,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
@@ -51,10 +52,14 @@ import com.example.itv.presentation.components.ItvInkShadow
 import com.example.itv.presentation.components.ItvInsetSurface
 import com.example.itv.presentation.components.ItvLine
 import com.example.itv.presentation.components.ItvSeasonalCalendarBanner
-import com.example.itv.presentation.components.ItvSeasonalRoofTopAccent
+import com.example.itv.presentation.components.ItvSeasonalTitleSignboard
 import com.example.itv.presentation.components.ItvTactileButton
 import com.example.itv.presentation.components.ItvTactileCard
+import com.example.itv.presentation.components.ItvTactileDialog
 import com.example.itv.presentation.components.LocalDarkTheme
+import com.example.itv.presentation.components.PauseSeasonalMotionWhileActive
+import com.example.itv.presentation.components.SeasonalSurfaceAccent
+import com.example.itv.presentation.components.itvSeasonalSignboardSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -123,22 +128,38 @@ private fun applyPlausibilityRanking(
 }
 
 /**
- * Dedicated Sleep tab ("취침") displaying monthly sleep records with month-by-month navigation
- * matching the Calendar tab ("‹ YYYY년 M월 ›").
- * Each major section is split into its own LazyColumn item so entering & scrolling never incurs
- * a monolithic single-item layout/JIT spike.
+ * Summary payload for an unconfirmed night whose sleep candidates could not be auto-selected.
+ */
+internal data class AmbiguousSleepPromptData(
+    val nightDate: LocalDate,
+    val wakeDate: LocalDate,
+    val zone: ZoneId,
+    val rankedCandidates: List<ScoredSleepCandidate>,
+    val hasPersonalProfile: Boolean
+)
+
+/**
+ * Dedicated Sleep tab ("취침") organized onto a single non-scrollable screen:
+ * 1. Today's bedtime guide (추정 취침, 기상 기준 권장 취침, 예상 기상 시각, 평소 평균)
+ * 2. Compact 7-day weekly wake & sleep rhythm (월~일, zero horizontal scroll)
+ * 3. Contextual ambiguous-sleep banner when auto-selection could not decide
+ * 4. On-demand "수면 기록 보기" entry card opening the full monthly chart & 24h clock modal
  */
 @Composable
-fun SleepEstimationTabContent(
+internal fun SleepEstimationTabContent(
     modifier: Modifier = Modifier,
     isTabActive: Boolean = true,
-    listState: LazyListState = rememberLazyListState(),
+    refreshTrigger: Int = 0,
+    onOpenAmbiguousSleep: (AmbiguousSleepPromptData) -> Unit = {},
     onSleepDataChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
     val inkColor = if (isDark) Color(0xFFE2EBE4) else Color(0xFF241E19)
     val cardContentColor = if (isDark) Color(0xFFE6EFE8) else Color(0xFF241E19)
+    val titleGreen = if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332)
+    val accentGreen = if (isDark) Color(0xFF5ED38C) else Color(0xFF2D6A4F)
+    val mutedText = if (isDark) Color(0xFFA5C4B5) else Color(0xFF52796F)
 
     var nights by remember { mutableStateOf(SleepTabMemoryCache.nightReport) }
     var archivedRecords by remember { mutableStateOf(SleepTabMemoryCache.archivedRecords) }
@@ -148,6 +169,8 @@ fun SleepEstimationTabContent(
     var revision by remember { mutableIntStateOf(0) }
     var forceReloadTick by remember { mutableIntStateOf(0) }
     var showOverviewHelp by remember { mutableStateOf(false) }
+    var showRhythmHelp by remember { mutableStateOf(false) }
+    var showRecordsModal by rememberSaveable { mutableStateOf(false) }
 
     val today = remember(revision) { LocalDate.now() }
     val currentMonth = remember(today) { YearMonth.from(today) }
@@ -173,8 +196,8 @@ fun SleepEstimationTabContent(
         }
     }
 
-    LaunchedEffect(revision, forceReloadTick, viewMonth) {
-        val mustFetchNights = nights == null || forceReloadTick > 0 || !SleepTabMemoryCache.isFresh()
+    LaunchedEffect(revision, forceReloadTick, refreshTrigger, viewMonth) {
+        val mustFetchNights = nights == null || forceReloadTick > 0 || refreshTrigger > 0 || !SleepTabMemoryCache.isFresh()
         var currentNights = nights
         if (mustFetchNights) {
             nightError = null
@@ -281,6 +304,47 @@ fun SleepEstimationTabContent(
         )
     }
 
+    // Recent unconfirmed nights where 2+ competing >=3h segments prevented confident auto-selection
+    val pendingAmbiguousDays = remember(nights, confirmations, weeklySleepProfile, summaryToday, zone) {
+        val liveReport = nights ?: return@remember emptyList<AmbiguousSleepPromptData>()
+        val nowLocalTime = Instant.ofEpochMilli(liveReport.now).atZone(zone).toLocalTime()
+        val candidatesByDate = liveReport.candidates.filter { it.end != null }.groupBy { it.wakeDate }
+        (0L..6L).mapNotNull { offset ->
+            val wakeDate = summaryToday.minusDays(offset)
+            if (confirmations[wakeDate.toString()] != null) return@mapNotNull null
+            val dayCands = candidatesByDate[wakeDate].orEmpty()
+            if (dayCands.size < 2) return@mapNotNull null
+            val ref = SleepPlausibilityPolicy.referenceForWakeDate(wakeDate, weeklySleepProfile)
+            val check = SleepPlausibilityPolicy.evaluateAmbiguity(dayCands, zone, ref)
+            if (!check.isAmbiguous) return@mapNotNull null
+            val rec = check.recommended
+            if (wakeDate == summaryToday && rec != null &&
+                SleepPlausibilityPolicy.isPrematureAutoWakeup(rec, zone, nowLocalTime, ref)
+            ) {
+                return@mapNotNull null
+            }
+            AmbiguousSleepPromptData(
+                nightDate = wakeDate.minusDays(1),
+                wakeDate = wakeDate,
+                zone = zone,
+                rankedCandidates = check.rankedCandidates,
+                hasPersonalProfile = ref != null
+            )
+        }
+    }
+
+    // Current-month compact summary shown on the on-demand "수면 기록 보기" card
+    val currentMonthSummary = remember(currentMonth, summaryToday, rankedMergedSleep, confirmations) {
+        val segmentsByDate = buildMap<LocalDate, NightSegment> {
+            for (seg in rankedMergedSleep.segments) {
+                if (seg.end != null && !containsKey(seg.wakeDate)) put(seg.wakeDate, seg)
+            }
+        }
+        val monthDates = (1..summaryToday.dayOfMonth).map { currentMonth.atDay(it) }
+        val mins = monthDates.map { d -> SleepSummaryPolicy.minutes(d, segmentsByDate[d]?.minutes, confirmations) }
+        SleepSummaryPolicy.average(mins)?.roundToLong() to mins.count { it != null }
+    }
+
     if (showOverviewHelp) {
         SleepRulesHelpDialog(
             title = "취침 · 수면 분석 안내",
@@ -288,119 +352,362 @@ fun SleepEstimationTabContent(
         )
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    if (showRhythmHelp) {
+        SleepRhythmHelpDialog(
+            isDark = isDark,
+            onDismiss = { showRhythmHelp = false }
+        )
+    }
+
+    if (showRecordsModal) {
+        SleepRecordsModalDialog(
+            viewMonth = viewMonth,
+            currentMonth = currentMonth,
+            onChangeMonth = { selectedMonthStr = it.toString() },
+            report = nights,
+            error = nightError,
+            summaryError = summaryError,
+            summaryToday = summaryToday,
+            zone = zone,
+            mergedSleep = rankedMergedSleep,
+            confirmations = confirmations,
+            isDark = isDark,
+            inkColor = inkColor,
+            cardContentColor = cardContentColor,
+            onSaved = {
+                forceReloadTick++
+                onSleepDataChanged()
+            },
+            onDismiss = { showRecordsModal = false }
+        )
+    }
+
+    val tomorrowDowLabel = remember(adaptiveTarget.targetWakeDayOfWeek) {
+        SLEEP_DAYS_OF_WEEK.firstOrNull { it.first == adaptiveTarget.targetWakeDayOfWeek }?.second ?: ""
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(start = 16.dp, end = 16.dp, top = 74.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        item(key = "sleep_tab_header", contentType = "sleep_tab_header") {
-            Box(
+        // 1. Seasonal 3D Signboard Header aligned identically to Home tab's signboard + `?` row
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+        ) {
+            ItvSeasonalTitleSignboard(
+                title = "취침",
+                textSize = 22.sp,
+                minWidth = 176.dp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+            ItvTactileButton(
+                onClick = { showOverviewHelp = true },
+                shape = CircleShape,
+                containerColor = if (isDark) Color(0xFF28362B) else Color.White,
+                borderColor = ItvInkBorder,
+                shadowColor = ItvInkShadow,
+                borderWidth = 1.5.dp,
+                shadowOffsetX = 1.dp,
+                shadowOffsetY = 2.dp,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 32.dp)
+                    .align(Alignment.CenterEnd)
+                    .size(28.dp)
             ) {
-                Text(
-                    text = "취침",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = inkColor,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-                ItvTactileButton(
-                    onClick = { showOverviewHelp = true },
-                    shape = CircleShape,
-                    containerColor = if (isDark) Color(0xFF28362B) else Color.White,
-                    borderColor = ItvInkBorder,
-                    shadowColor = ItvInkShadow,
-                    borderWidth = 1.6.dp,
-                    shadowOffsetX = 1.dp,
-                    shadowOffsetY = 2.dp,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .size(34.dp)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .itvSeasonalSignboardSurface(
+                            accent = SeasonalSurfaceAccent.COMPACT_PILL,
+                            cornerRadius = 999.dp
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "?",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = ItvGreen
+                    )
+                }
+            }
+        }
+
+        // 2. Hero Card: 오늘 밤 추정 취침 + 기상 기준 권장 취침 + 평소 평균
+        ItvTactileCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            containerColor = ItvCardSurface,
+            contentColor = cardContentColor,
+            borderColor = ItvInkBorder,
+            shadowColor = ItvInkShadow,
+            borderWidth = 2.dp,
+            shadowOffsetX = 2.dp,
+            shadowOffsetY = 4.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "오늘 밤 취침 가이드",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = titleGreen
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isDark) Color(0xFF23382C) else Color(0xFFE3F4E8),
+                        border = BorderStroke(1.dp, if (isDark) Color(0xFF3E644E) else Color(0xFF9ACFA9))
+                    ) {
                         Text(
-                            text = "?",
-                            fontSize = 14.sp,
+                            text = "☀️ 예상 기상 %02d:%02d".format(
+                                adaptiveTarget.expectedWakeHour,
+                                adaptiveTarget.expectedWakeMinute
+                            ),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = ItvGreen
+                            color = titleGreen
+                        )
+                    }
+                }
+
+                // 2-column highlight metrics: 추정 취침 | 기상 기준 권장 취침
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isDark) Color(0xFF22362B) else Color(0xFFE4F4E9),
+                        border = BorderStroke(1.2.dp, if (isDark) Color(0xFF4A735A) else Color(0xFF95CCA6))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "🌙 추정 취침",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = titleGreen,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "%02d:%02d".format(adaptiveTarget.targetHour, adaptiveTarget.targetMinute),
+                                fontSize = 23.sp,
+                                lineHeight = 27.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = accentGreen,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (tomorrowDowLabel.isNotEmpty()) "내일(${tomorrowDowLabel}) 기상 패턴" else "내일 기상 패턴",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = ItvInsetSurface,
+                        border = BorderStroke(1.dp, ItvLine)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "✨ 기상 기준 권장 취침",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = titleGreen,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = adaptiveTarget.formatRecommendedRange(),
+                                fontSize = 18.sp,
+                                lineHeight = 27.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = titleGreen,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "7~8시간 수면 기준",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = mutedText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                // Compact baseline average + source strip
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ItvInsetSurface,
+                    border = BorderStroke(1.dp, ItvLine),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (bedtimeEstimate != null) {
+                            Text(
+                                text = "평소 평균 취침 %02d:%02d · 기상 %02d:%02d (%d시간 %d분 · %d일)".format(
+                                    bedtimeEstimate.avgStartHour,
+                                    bedtimeEstimate.avgStartMinute,
+                                    bedtimeEstimate.avgEndHour,
+                                    bedtimeEstimate.avgEndMinute,
+                                    bedtimeEstimate.avgDurationMinutes / 60L,
+                                    bedtimeEstimate.avgDurationMinutes % 60L,
+                                    bedtimeEstimate.validCount
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = accentGreen,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = adaptiveTarget.sourceDescription,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
+                            color = mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
         }
 
-        item(key = "sleep_month_navigator", contentType = "sleep_month_navigator") {
-            val navBtnBg = if (isDark) Color(0xFF2B3B31) else Color.White
-            Column(modifier = Modifier.fillMaxWidth()) {
-                ItvSeasonalRoofTopAccent(modifier = Modifier.padding(horizontal = 4.dp))
-                ItvTactileCard(
+        // 3. Compact 7-day Weekly Rhythm Card (fits 월~일 in a single row, zero horizontal scroll)
+        ItvTactileCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            containerColor = ItvCardSurface,
+            contentColor = cardContentColor,
+            borderColor = ItvInkBorder,
+            shadowColor = ItvInkShadow,
+            borderWidth = 1.8.dp,
+            shadowOffsetX = 2.dp,
+            shadowOffsetY = 3.5.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = ItvCardSurface,
-                    contentColor = inkColor,
-                    borderColor = ItvInkBorder,
-                    shadowColor = ItvInkShadow,
-                    borderWidth = 1.8.dp,
-                    shadowOffsetX = 2.dp,
-                    shadowOffsetY = 3.5.dp
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ItvSeasonalCalendarBanner {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    Text(
+                        text = "요일별 기상 · 수면 리듬",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = titleGreen
+                    )
+                    Spacer(Modifier.weight(1f))
+                    HelpBadgeButton(isDark = isDark, compact = true) { showRhythmHelp = true }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SLEEP_DAYS_OF_WEEK.forEach { (dow, dowName) ->
+                        val profile = weeklySleepProfile?.dayProfiles?.get(dow)
+                        val isTargetTomorrow = dow == adaptiveTarget.targetWakeDayOfWeek
+                        val chipBg = when {
+                            isTargetTomorrow -> if (isDark) Color(0xFF2D4B3A) else Color(0xFFCBEBD5)
+                            profile != null -> if (isDark) Color(0xFF24332A) else Color.White
+                            else -> if (isDark) Color(0xFF1B241F) else Color(0xFFF1ECE3)
+                        }
+                        val chipBorder = when {
+                            isTargetTomorrow -> if (isDark) Color(0xFF5ED38C) else Color(0xFF237A4B)
+                            profile != null -> if (isDark) Color(0xFF40594A) else Color(0xFFCFC5B6)
+                            else -> if (isDark) Color(0xFF2C3B32) else Color(0xFFDAD1C3)
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = chipBg,
+                            border = BorderStroke(if (isTargetTomorrow) 1.5.dp else 1.dp, chipBorder),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            ItvTactileButton(
-                                onClick = { selectedMonthStr = viewMonth.minusMonths(1).toString() },
-                                modifier = Modifier.size(38.dp),
-                                shape = CircleShape,
-                                containerColor = navBtnBg,
-                                borderColor = ItvInkBorder,
-                                shadowColor = ItvInkShadow,
-                                borderWidth = 1.5.dp,
-                                shadowOffsetX = 1.dp,
-                                shadowOffsetY = 2.dp
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("‹", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = inkColor)
-                                }
-                            }
-
-                            Text(
-                                text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = inkColor,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.weight(1f)
-                            )
-
-                            val canGoNext = viewMonth < currentMonth
-                            ItvTactileButton(
-                                onClick = {
-                                    if (canGoNext) {
-                                        selectedMonthStr = viewMonth.plusMonths(1).toString()
+                                Text(
+                                    text = if (isTargetTomorrow) "${dowName}·내일" else dowName,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = if (isTargetTomorrow) 9.sp else 11.sp,
+                                    lineHeight = 13.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = when {
+                                        isTargetTomorrow -> if (isDark) Color(0xFF5ED38C) else Color(0xFF1B5E20)
+                                        dow == DayOfWeek.SUNDAY -> Color(0xFFE53935)
+                                        dow == DayOfWeek.SATURDAY -> Color(0xFF1E88E5)
+                                        else -> cardContentColor
                                     }
-                                },
-                                enabled = canGoNext,
-                                modifier = Modifier.size(38.dp),
-                                shape = CircleShape,
-                                containerColor = if (canGoNext) navBtnBg else navBtnBg.copy(alpha = 0.45f),
-                                borderColor = if (canGoNext) ItvInkBorder else ItvLine,
-                                shadowColor = ItvInkShadow,
-                                borderWidth = 1.5.dp,
-                                shadowOffsetX = 1.dp,
-                                shadowOffsetY = 2.dp
-                            ) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                )
+                                if (profile != null) {
                                     Text(
-                                        "›",
-                                        fontSize = 20.sp,
+                                        text = "%02d:%02d".format(profile.avgWakeHour, profile.avgWakeMinute),
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = titleGreen
+                                    )
+                                    Text(
+                                        text = "${profile.avgDurationMinutes / 60}h",
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = mutedText
+                                    )
+                                } else {
+                                    Text(
+                                        text = "-",
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 13.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (canGoNext) inkColor else inkColor.copy(alpha = 0.4f)
+                                        color = if (isDark) Color(0xFF6B7E72) else Color(0xFF9E9E9E)
+                                    )
+                                    Text(
+                                        text = "미기록",
+                                        fontSize = 8.5.sp,
+                                        lineHeight = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = if (isDark) Color(0xFF6B7E72) else Color(0xFF9E9E9E)
                                     )
                                 }
                             }
@@ -410,86 +717,299 @@ fun SleepEstimationTabContent(
             }
         }
 
-        // Split into 3 lightweight LazyColumn cards to avoid monolithic 700-line composition/JIT stalls!
-        item(key = "sleep_weekly_rhythm_card", contentType = "sleep_weekly_rhythm_card") {
-            ItvTactileCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                containerColor = ItvCardSurface,
-                contentColor = cardContentColor,
-                borderColor = ItvInkBorder,
-                shadowColor = ItvInkShadow,
-                borderWidth = 2.dp,
-                shadowOffsetX = 2.dp,
-                shadowOffsetY = 4.dp
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    SleepWeeklyRhythmSection(
-                        adaptiveTarget = adaptiveTarget,
-                        weeklySleepProfile = weeklySleepProfile,
-                        isDark = isDark,
-                        cardContentColor = cardContentColor
-                    )
-                }
-            }
-        }
+        // 4. Contextual Ambiguous-Sleep Action Banner (only when auto-selection couldn't decide)
+        val latestAmbiguous = pendingAmbiguousDays.firstOrNull()
+        if (latestAmbiguous != null) {
+            val bannerBg = if (isDark) Color(0xFF3A301D) else Color(0xFFFFF4DC)
+            val bannerBorder = if (isDark) Color(0xFFE0B25A) else Color(0xFFD68F25)
+            val bannerTitleColor = if (isDark) Color(0xFFFFDE97) else Color(0xFF7A4800)
+            val bannerSubColor = if (isDark) Color(0xFFE5CC95) else Color(0xFF8C5B10)
 
-        if (bedtimeEstimate != null) {
-            item(key = "sleep_average_bedtime_card", contentType = "sleep_average_bedtime_card") {
-                ItvTactileCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
-                    containerColor = ItvCardSurface,
-                    contentColor = cardContentColor,
-                    borderColor = ItvInkBorder,
-                    shadowColor = ItvInkShadow,
-                    borderWidth = 2.dp,
-                    shadowOffsetX = 2.dp,
-                    shadowOffsetY = 4.dp
+            ItvTactileButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onOpenAmbiguousSleep(latestAmbiguous) },
+                shape = RoundedCornerShape(18.dp),
+                containerColor = bannerBg,
+                borderColor = bannerBorder,
+                shadowColor = ItvInkShadow,
+                borderWidth = 1.8.dp,
+                shadowOffsetX = 2.dp,
+                shadowOffsetY = 3.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(Modifier.padding(14.dp)) {
-                        SleepAverageBedtimeSection(
-                            bedtimeEstimate = bedtimeEstimate,
-                            isDark = isDark
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "🔔 수면 시간 선택이 필요해요",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = bannerTitleColor,
+                                maxLines = 1
+                            )
+                            if (pendingAmbiguousDays.size > 1) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = bannerBorder.copy(alpha = 0.25f)
+                                ) {
+                                    Text(
+                                        text = "${pendingAmbiguousDays.size}건",
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = bannerTitleColor
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${latestAmbiguous.nightDate.monthValue}월 ${latestAmbiguous.nightDate.dayOfMonth}일 밤 후보 ${latestAmbiguous.rankedCandidates.size}개 · 자동 선택 보류",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = bannerSubColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = bannerBorder
+                    ) {
+                        Text(
+                            text = "선택하기 ›",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) Color(0xFF2B1F0A) else Color.White
                         )
                     }
                 }
             }
         }
 
-        item(key = "sleep_records_and_clock_card", contentType = "sleep_records_and_clock_card") {
-            ItvTactileCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                containerColor = ItvCardSurface,
-                contentColor = cardContentColor,
-                borderColor = ItvInkBorder,
-                shadowColor = ItvInkShadow,
-                borderWidth = 2.dp,
-                shadowOffsetX = 2.dp,
-                shadowOffsetY = 4.dp
+        // 5. On-Demand Sleep Records Entry Card (opens full monthly chart & 24h clock modal)
+        val (monthAvgRounded, monthRecordedCount) = currentMonthSummary
+        ItvTactileButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { showRecordsModal = true },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = ItvCardSurface,
+            borderColor = ItvInkBorder,
+            shadowColor = ItvInkShadow,
+            borderWidth = 1.8.dp,
+            shadowOffsetX = 2.dp,
+            shadowOffsetY = 3.5.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .itvSeasonalSignboardSurface(
+                        accent = SeasonalSurfaceAccent.WIDE_BAR,
+                        cornerRadius = 20.dp
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SleepRecordsAndClockSection(
-                        report = nights,
-                        error = nightError,
-                        summaryError = summaryError,
-                        days = viewMonth.lengthOfMonth(),
-                        selectedMonth = viewMonth,
-                        summaryToday = summaryToday,
-                        zone = zone,
-                        mergedSleep = rankedMergedSleep,
-                        confirmations = confirmations,
-                        isDark = isDark,
-                        cardContentColor = cardContentColor,
-                        onSaved = {
-                            forceReloadTick++
-                            onSleepDataChanged()
-                        }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "📊 수면 기록 보기",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = titleGreen
+                    )
+                    Text(
+                        text = when {
+                            nightError != null -> "사용 정보 권한을 확인해 주세요"
+                            monthAvgRounded != null ->
+                                "${currentMonth.monthValue}월 평균 ${monthAvgRounded / 60}시간 ${monthAvgRounded % 60}분 · ${monthRecordedCount}일 기록"
+                            else -> "월별 그래프 · 24시간 시계 · 직접 수정"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isDark) Color(0xFF23382C) else Color(0xFFE3F4E8),
+                    border = BorderStroke(1.dp, if (isDark) Color(0xFF477259) else Color(0xFF8CC59F))
+                ) {
+                    Text(
+                        text = "열기 ›",
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = titleGreen
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SleepRecordsModalDialog(
+    viewMonth: YearMonth,
+    currentMonth: YearMonth,
+    onChangeMonth: (YearMonth) -> Unit,
+    report: NightReport?,
+    error: String?,
+    summaryError: String?,
+    summaryToday: LocalDate,
+    zone: ZoneId,
+    mergedSleep: MergedSleepData,
+    confirmations: Map<String, SleepConfirmation>,
+    isDark: Boolean,
+    inkColor: Color,
+    cardContentColor: Color,
+    onSaved: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val navBtnBg = if (isDark) Color(0xFF2B3B31) else Color.White
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = "수면 기록",
+        icon = "📊",
+        subtitle = "${viewMonth.year}년 ${viewMonth.monthValue}월 · 월별 그래프 & 24시간 시계",
+        widthFraction = 0.94f,
+        fillMaxHeightFraction = 0.88f,
+        bodyVerticalArrangement = Arrangement.spacedBy(14.dp),
+        confirmLabel = "닫기"
+    ) {
+        // Month navigator inside modal
+        ItvTactileCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            containerColor = ItvInsetSurface,
+            contentColor = inkColor,
+            borderColor = ItvInkBorder,
+            shadowColor = ItvInkShadow,
+            borderWidth = 1.5.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 2.5.dp
+        ) {
+            ItvSeasonalCalendarBanner {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ItvTactileButton(
+                        onClick = { onChangeMonth(viewMonth.minusMonths(1)) },
+                        modifier = Modifier.size(36.dp),
+                        shape = CircleShape,
+                        containerColor = navBtnBg,
+                        borderColor = ItvInkBorder,
+                        shadowColor = ItvInkShadow,
+                        borderWidth = 1.4.dp,
+                        shadowOffsetX = 1.dp,
+                        shadowOffsetY = 1.5.dp
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("‹", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = inkColor)
+                        }
+                    }
+
+                    Text(
+                        text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = inkColor,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    val canGoNext = viewMonth < currentMonth
+                    ItvTactileButton(
+                        onClick = { if (canGoNext) onChangeMonth(viewMonth.plusMonths(1)) },
+                        enabled = canGoNext,
+                        modifier = Modifier.size(36.dp),
+                        shape = CircleShape,
+                        containerColor = if (canGoNext) navBtnBg else navBtnBg.copy(alpha = 0.45f),
+                        borderColor = if (canGoNext) ItvInkBorder else ItvLine,
+                        shadowColor = ItvInkShadow,
+                        borderWidth = 1.4.dp,
+                        shadowOffsetX = 1.dp,
+                        shadowOffsetY = 1.5.dp
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "›",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (canGoNext) inkColor else inkColor.copy(alpha = 0.4f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        SleepRecordsAndClockSection(
+            report = report,
+            error = error,
+            summaryError = summaryError,
+            days = viewMonth.lengthOfMonth(),
+            selectedMonth = viewMonth,
+            summaryToday = summaryToday,
+            zone = zone,
+            mergedSleep = mergedSleep,
+            confirmations = confirmations,
+            isDark = isDark,
+            cardContentColor = cardContentColor,
+            onSaved = onSaved
+        )
+    }
+}
+
+@Composable
+private fun SleepRhythmHelpDialog(
+    isDark: Boolean,
+    onDismiss: () -> Unit
+) {
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = "수면 리듬 예측 안내",
+        icon = "✨",
+        subtitle = "내일 요일의 평소 패턴을 바탕으로 계산해요",
+        bodyVerticalArrangement = Arrangement.spacedBy(8.dp),
+        confirmLabel = "확인"
+    ) {
+        SleepHelpItemBox(
+            title = "오늘 밤 추정 취침",
+            body = "내일 요일의 평소 취침 패턴을 바탕으로 계산한 시각이에요.",
+            isDark = isDark
+        )
+        SleepHelpItemBox(
+            title = "기상 기준 권장 취침",
+            body = "내일 예상 기상 시각에서 7~8시간을 역산한 권장 시간대예요.",
+            isDark = isDark
+        )
+        SleepHelpItemBox(
+            title = "취침 전 점수 반영",
+            body = "권장 취침 2시간 전부터 가중치가 커져 캘린더 점수에 반영돼요.",
+            isDark = isDark
+        )
+        SleepHelpItemBox(
+            title = "자동 선택 보류 알림",
+            body = "후보가 여러 개 겹치면 알림을 눌러 실제 수면 구간을 고를 수 있어요.",
+            isDark = isDark
+        )
     }
 }
 
@@ -822,34 +1342,9 @@ private fun SleepWeeklyRhythmSection(
             }
 
             if (showSleepRhythmHelp) {
-                AlertDialog(
-                    onDismissRequest = { showSleepRhythmHelp = false },
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                "?",
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332)
-                            )
-                            Text("수면 리듬 예측 안내", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("• 오늘 밤 추정 취침: 내일 기상 요일의 평소 실제 취침 패턴을 바탕으로 계산한 시각입니다.", style = MaterialTheme.typography.bodyMedium)
-                            Text("• 기상 기준 권장 취침: 내일 예상 기상 시각에서 성인 권장 수면량(7~8시간)을 역산한 권장 취침 시간대(예: 22:00~23:00)입니다.", style = MaterialTheme.typography.bodyMedium)
-                            Text("• 취침 전 2시간 점증 가중: 권장 취침 시작 2시간 전부터 1시간 단위로 가중치(2~1시간 전 35%, 1~0시간 전 65%)가 커져 캘린더 점수에 반영됩니다.", style = MaterialTheme.typography.bodyMedium)
-                            Text("• 장기 기록 통합 & 개입 연동: OS·아카이브 수면 기록을 통합해 권장 취침 시간대에 가까워질수록 개입 기준 확률도 자동으로 민감해집니다.", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showSleepRhythmHelp = false }) {
-                            Text("확인", fontWeight = FontWeight.Bold)
-                        }
-                    }
+                SleepRhythmHelpDialog(
+                    isDark = isDark,
+                    onDismiss = { showSleepRhythmHelp = false }
                 )
             }
 
@@ -900,8 +1395,10 @@ private fun SleepAverageBedtimeSection(
             }
 
             if (showBedtimeEstimateHelp) {
+                PauseSeasonalMotionWhileActive()
                 AlertDialog(
                     onDismissRequest = { showBedtimeEstimateHelp = false },
+                    containerColor = ItvCardSurface,
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -917,8 +1414,16 @@ private fun SleepAverageBedtimeSection(
                     },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("• 직접 확인한 수면 기록(최우선), 밤사이 자동 감지된 단일 후보, 앱 장기 아카이브 기록을 종합한 전체 평균 취침/기상 시각입니다.", style = MaterialTheme.typography.bodyMedium)
-                            Text("• 평소 잠드는 시간대를 기준으로 밤에 폰을 끄고 편안히 잘 수 있도록 야간 취침 개입과 캘린더 점수 기준에 활용됩니다.", style = MaterialTheme.typography.bodyMedium)
+                            SleepHelpItemBox(
+                                title = "평균 계산 기준",
+                                body = "직접 확인한 기록과 자동 감지·보관 기록을 합쳐 계산해요.",
+                                isDark = isDark
+                            )
+                            SleepHelpItemBox(
+                                title = "활용 방식",
+                                body = "야간 취침 개입과 캘린더 점수 기준으로 사용해요.",
+                                isDark = isDark
+                            )
                         }
                     },
                     confirmButton = {
@@ -1133,7 +1638,9 @@ private fun SleepRecordsAndClockSection(
                                 Text("시간", style = MaterialTheme.typography.labelSmall)
                             }
                             LazyRow(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .graphicsLayer(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(
@@ -1285,56 +1792,77 @@ private fun HelpBadgeButton(
 }
 
 @Composable
+private fun SleepHelpItemBox(
+    title: String,
+    body: String,
+    isDark: Boolean
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = ItvInsetSurface,
+        border = BorderStroke(1.dp, ItvLine)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332)
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                lineHeight = 17.sp,
+                color = if (isDark) Color(0xFFD5E3DA) else Color(0xFF334237)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SleepRulesHelpDialog(
     title: String,
     onDismiss: () -> Unit
 ) {
     val isDark = LocalDarkTheme.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    "?",
-                    fontWeight = FontWeight.Bold,
-                    color = if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332)
-                )
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "• 사용자 확인 우선: 자동 추정 구간보다 사용자가 [수면 시간 선택], [직접 입력], [수면 없음]으로 직접 확인한 기록을 최우선으로 반영합니다.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Text(
-                    "• 자동 수면 감지: 밤사이 3시간 이상 화면을 끄고 사용하지 않은 구간을 수면 후보로 자동 추출합니다. 막대를 누르면 24시간 비사용 시계와 수정 버튼을 볼 수 있어요.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Text(
-                    "• 월별 평균 수면 계산: 선택한 달의 기록 중 기록이 없는 '미기록' 날짜는 평균에서 제외되며, 밤새 깨어 있어 [수면 없음]으로 체크한 날은 0시간으로 반영됩니다.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Text(
-                    "• 막대 색상 구분: 파랑은 직접 선택한 기록, 초록은 후보가 1개라 자동 반영된 기록, 회색은 후보가 여러 개라 아직 선택하지 않은 날짜입니다.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Text(
-                    "• 장기 기록 연동: Android OS는 최근 약 7~10일간의 화면 이벤트만 보관하지만, 앱이 자체 백업한 장기 아카이브(최대 6개월)와 사용자 확인 기록을 통합해 이전 달·다음 달 이동과 요일별 패턴에 함께 반영합니다.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("확인", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = title,
+        icon = "🌙",
+        subtitle = "자동 감지·직접 선택이 이렇게 반영돼요",
+        bodyVerticalArrangement = Arrangement.spacedBy(8.dp),
+        confirmLabel = "확인"
+    ) {
+        SleepHelpItemBox(
+            title = "사용자 확인 우선",
+            body = "직접 선택·입력하거나 '수면 없음'으로 표시한 기록을 가장 먼저 반영해요.",
+            isDark = isDark
+        )
+        SleepHelpItemBox(
+            title = "자동 수면 감지",
+            body = "밤사이 3시간 이상 화면을 끈 구간을 수면 후보로 찾아요.",
+            isDark = isDark
+        )
+        SleepHelpItemBox(
+            title = "애매한 날 알림",
+            body = "후보가 여러 개 겹쳐 자동 선택이 어려우면 알림으로 선택을 안내해요.",
+            isDark = isDark
+        )
+        SleepHelpItemBox(
+            title = "막대 색상 구분",
+            body = "파랑은 직접 선택, 초록은 자동 반영, 회색은 선택 대기 상태예요.",
+            isDark = isDark
+        )
+        SleepHelpItemBox(
+            title = "평균 계산 & 보관",
+            body = "미기록 날은 평균에서 빼고, 앱이 최대 6개월 기록을 함께 보관해요.",
+            isDark = isDark
+        )
+    }
 }
 
 @Composable

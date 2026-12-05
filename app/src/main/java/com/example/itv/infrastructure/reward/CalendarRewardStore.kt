@@ -9,6 +9,7 @@ import com.example.itv.domain.reward.CalendarStreakSummary
 import com.example.itv.domain.reward.MonthlyChestTier
 import com.example.itv.domain.reward.RewardGrantResult
 import com.example.itv.domain.reward.StampStreakGrantResult
+import com.example.itv.domain.reward.StreakBreakPromptState
 import com.example.itv.domain.reward.StreakProtectionSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -88,8 +89,8 @@ internal object CalendarRewardStore {
     /**
      * 캘린더 월간 평가 결과를 동기화하여:
      * 1. 월 경계에서도 스트릭이 끊기지 않도록 확정된 일별 스탬프 등급을 캐시합니다.
-     * 2. 스트릭이 끊길 날이 되면 보유 보호권을 우선 자동 사용하고, 보호권이 없다면 포인트를 자동 차감해 스트릭을 지켜줍니다.
-     * 3. 최고 연속 스트릭을 갱신합니다.
+     * 2. 최고 연속 스트릭 및 스트릭 해금 테두리를 갱신합니다.
+     * (보호권/포인트 사용 여부는 아침 첫 스탬프 확정 시 사용자 확인 팝업을 통해 결정합니다.)
      */
     @Synchronized
     fun syncWithAssessments(
@@ -124,52 +125,20 @@ internal object CalendarRewardStore {
             }
         }
 
-        var protectedDates = snapshot.protectedDates
-        var shields = snapshot.streakShieldCount
-        var lastAutoProtected = snapshot.lastAutoProtectedDate
-        var lastAutoSource = snapshot.lastAutoProtectionSource
         val availablePoints = UserRewardStore.getReward(context).currentPoints
 
-        var summary = CalendarStreakPolicy.evaluateStreak(
+        val summary = CalendarStreakPolicy.evaluateStreak(
             dayTiers = evalMap,
             today = today,
-            protectedDates = protectedDates,
-            availableShields = shields,
+            protectedDates = snapshot.protectedDates,
+            availableShields = snapshot.streakShieldCount,
             availablePoints = availablePoints,
             persistedBestStreak = snapshot.bestStreak,
             todayProjectedTier = todayProjectedTier
         )
 
-        val autoTarget = summary.autoShieldCandidateDate
-        var protectionApplied = false
-        if (autoTarget != null && autoTarget !in protectedDates) {
-            if (shields > 0) {
-                shields = (shields - 1).coerceAtLeast(0)
-                protectedDates = protectedDates + autoTarget
-                lastAutoProtected = autoTarget
-                lastAutoSource = StreakProtectionSource.SHIELD
-                protectionApplied = true
-            } else if (UserRewardStore.spendPoints(context, CalendarStreakPolicy.SHIELD_COST_POINTS)) {
-                protectedDates = protectedDates + autoTarget
-                lastAutoProtected = autoTarget
-                lastAutoSource = StreakProtectionSource.POINTS
-                protectionApplied = true
-            }
-            if (protectionApplied) {
-                summary = CalendarStreakPolicy.evaluateStreak(
-                    dayTiers = evalMap,
-                    today = today,
-                    protectedDates = protectedDates,
-                    availableShields = shields,
-                    availablePoints = UserRewardStore.getReward(context).currentPoints,
-                    persistedBestStreak = snapshot.bestStreak,
-                    todayProjectedTier = todayProjectedTier
-                )
-            }
-        }
-
         val nextBest = maxOf(snapshot.bestStreak, summary.bestStreak)
-        if (tiersChanged || protectionApplied || nextBest != snapshot.bestStreak) {
+        if (tiersChanged || nextBest != snapshot.bestStreak) {
             val editor = p.edit()
             if (tiersChanged) {
                 editor.putStringSet(
@@ -177,29 +146,161 @@ internal object CalendarRewardStore {
                     mergedTiers.entries.map { "${it.key}=${it.value.name}" }.toSet()
                 )
             }
-            if (protectionApplied) {
-                editor.putInt(KEY_STREAK_SHIELDS, shields)
-                editor.putStringSet(KEY_PROTECTED_DATES, protectedDates.map { it.toString() }.toSet())
-                editor.putString(KEY_LAST_AUTO_SHIELD_DATE, lastAutoProtected?.toString())
-                editor.putString(KEY_LAST_AUTO_PROTECTION_SOURCE, lastAutoSource?.name)
-            }
             if (nextBest != snapshot.bestStreak) {
                 editor.putInt(KEY_BEST_STREAK, nextBest)
             }
             editor.apply()
 
             snapshot = snapshot.copy(
-                streakShieldCount = shields,
                 bestStreak = nextBest,
-                protectedDates = protectedDates,
-                recentDayTiers = mergedTiers,
-                lastAutoProtectedDate = lastAutoProtected,
-                lastAutoProtectionSource = lastAutoSource
+                recentDayTiers = mergedTiers
             )
             _state.value = snapshot
         }
 
+        StampInkStyleStore.syncWithStreak(
+            context = context,
+            currentStreak = summary.currentStreak,
+            bestStreak = nextBest
+        )
+
         return snapshot to summary
+    }
+
+    /**
+     * [date] 직전 날까지 이어져 오던 기존 연속 스트릭 일수를 계산합니다.
+     * 아침 도장 리추얼 상단의 스트릭 불꽃 초기 일수 표시에 사용됩니다.
+     */
+    @Synchronized
+    fun evaluatePriorStreakForDate(
+        context: Context,
+        date: LocalDate,
+        extraAssessments: Map<LocalDate, DailyHealthAssessment> = emptyMap()
+    ): Int {
+        val snapshot = getSnapshot(context)
+        val mergedTiers = snapshot.recentDayTiers.toMutableMap()
+        extraAssessments.forEach { (d, assessment) ->
+            if (assessment.tier != DailyHealthTier.NO_DATA && assessment.tier != DailyHealthTier.IN_PROGRESS) {
+                mergedTiers[d] = assessment.tier
+            }
+        }
+        return CalendarStreakPolicy.evaluatePriorStreakBefore(
+            date = date,
+            dayTiers = mergedTiers,
+            protectedDates = snapshot.protectedDates
+        )
+    }
+
+    /**
+     * 아침 첫 도장을 찍을 때 해당 날짜의 부정 스탬프로 기존 스트릭이 끊기는지 확인합니다.
+     * 끊기는 상황이라면 사용자에게 보호권/포인트 사용 여부를 물을 [StreakBreakPromptState]를 반환합니다.
+     */
+    @Synchronized
+    fun evaluateStreakBreakForStamp(
+        context: Context,
+        date: LocalDate,
+        tier: DailyHealthTier,
+        extraAssessments: Map<LocalDate, DailyHealthAssessment> = emptyMap()
+    ): StreakBreakPromptState? {
+        val snapshot = getSnapshot(context)
+        val mergedTiers = snapshot.recentDayTiers.toMutableMap()
+        extraAssessments.forEach { (d, assessment) ->
+            if (assessment.tier != DailyHealthTier.NO_DATA && assessment.tier != DailyHealthTier.IN_PROGRESS) {
+                mergedTiers[d] = assessment.tier
+            }
+        }
+        mergedTiers[date] = tier
+        val availablePoints = UserRewardStore.getReward(context).currentPoints
+        return CalendarStreakPolicy.evaluateStreakBreakPrompt(
+            date = date,
+            tier = tier,
+            dayTiers = mergedTiers,
+            protectedDates = snapshot.protectedDates,
+            availableShields = snapshot.streakShieldCount,
+            availablePoints = availablePoints,
+            isTestPreview = false
+        )
+    }
+
+    /**
+     * 사용자가 스트릭 보호 확인 팝업에서 '사용하기'를 선택했을 때,
+     * 보유 보호권을 우선 1장 차감하고 보호권이 없다면 포인트([CalendarStreakPolicy.SHIELD_COST_POINTS])를 차감해
+     * 해당 날짜([date])를 보호 처리합니다.
+     */
+    @Synchronized
+    fun applyManualStreakProtection(
+        context: Context,
+        date: LocalDate
+    ): StreakProtectionSource? {
+        val p = prefs(context)
+        val snapshot = getSnapshot(context)
+        if (date in snapshot.protectedDates) {
+            return snapshot.lastAutoProtectionSource ?: StreakProtectionSource.SHIELD
+        }
+
+        var nextShields = snapshot.streakShieldCount
+        val appliedSource: StreakProtectionSource? = when {
+            nextShields > 0 -> {
+                nextShields = (nextShields - 1).coerceAtLeast(0)
+                StreakProtectionSource.SHIELD
+            }
+            UserRewardStore.spendPoints(context, CalendarStreakPolicy.SHIELD_COST_POINTS) -> {
+                StreakProtectionSource.POINTS
+            }
+            else -> null
+        }
+
+        if (appliedSource == null) return null
+
+        val nextProtected = snapshot.protectedDates + date
+        p.edit()
+            .putInt(KEY_STREAK_SHIELDS, nextShields)
+            .putStringSet(KEY_PROTECTED_DATES, nextProtected.map { it.toString() }.toSet())
+            .putString(KEY_LAST_AUTO_SHIELD_DATE, date.toString())
+            .putString(KEY_LAST_AUTO_PROTECTION_SOURCE, appliedSource.name)
+            .apply()
+
+        _state.value = snapshot.copy(
+            streakShieldCount = nextShields,
+            protectedDates = nextProtected,
+            lastAutoProtectedDate = date,
+            lastAutoProtectionSource = appliedSource
+        )
+        com.example.itv.infrastructure.widget.ItvWidgetUpdater.refreshInBackgroundThrottled(
+            context = context,
+            minIntervalMs = 3_000L,
+            force = true
+        )
+        return appliedSource
+    }
+
+    enum class DogChewPurchaseResult {
+        PURCHASED,
+        ALREADY_AT_MAX,
+        INSUFFICIENT_POINTS
+    }
+
+    /**
+     * 앱 꾸미기 상점에서 150P로 개껌(스트릭 보호권)을 미리 구매해 보관합니다.
+     * 현재 유저 레벨의 최대 보유 한도([LevelRewardPolicy.maxDogChewsForLevel])를 초과할 수 없습니다.
+     */
+    @Synchronized
+    fun purchaseDogChew(context: Context): DogChewPurchaseResult {
+        val snapshot = getSnapshot(context)
+        val userLevel = UserRewardStore.getReward(context).currentLevel
+        val maxChews = com.example.itv.domain.reward.LevelRewardPolicy.maxDogChewsForLevel(userLevel)
+        if (snapshot.streakShieldCount >= maxChews) {
+            return DogChewPurchaseResult.ALREADY_AT_MAX
+        }
+        if (!UserRewardStore.spendPoints(context, CalendarStreakPolicy.SHIELD_COST_POINTS)) {
+            return DogChewPurchaseResult.INSUFFICIENT_POINTS
+        }
+        val nextShields = (snapshot.streakShieldCount + 1).coerceAtMost(maxChews)
+        prefs(context).edit()
+            .putInt(KEY_STREAK_SHIELDS, nextShields)
+            .apply()
+        _state.value = snapshot.copy(streakShieldCount = nextShields)
+        return DogChewPurchaseResult.PURCHASED
     }
 
     @Synchronized
@@ -215,8 +316,10 @@ internal object CalendarRewardStore {
         val claimKey = chestKey(yearMonth, tier)
         if (claimKey in snapshot.claimedChestKeys) return null
 
+        val userLevel = UserRewardStore.getReward(context).currentLevel
+        val maxChews = com.example.itv.domain.reward.LevelRewardPolicy.maxDogChewsForLevel(userLevel)
         val currentShields = snapshot.streakShieldCount
-        val roomForShields = (CalendarStreakPolicy.MAX_STREAK_SHIELDS - currentShields).coerceAtLeast(0)
+        val roomForShields = (maxChews - currentShields).coerceAtLeast(0)
         val shieldsGained = tier.bonusShields.coerceAtMost(roomForShields)
         val overflowShields = (tier.bonusShields - shieldsGained).coerceAtLeast(0)
         val overflowBonusPoints = overflowShields * CalendarStreakPolicy.OVERFLOW_SHIELD_BONUS_POINTS
@@ -229,7 +332,8 @@ internal object CalendarRewardStore {
         )
 
         val nextClaimed = snapshot.claimedChestKeys + claimKey
-        val nextShields = (currentShields + shieldsGained).coerceAtMost(CalendarStreakPolicy.MAX_STREAK_SHIELDS)
+        val nextMaxChews = com.example.itv.domain.reward.LevelRewardPolicy.maxDogChewsForLevel(rewardResult.newLevel)
+        val nextShields = (currentShields + shieldsGained).coerceAtMost(maxOf(maxChews, nextMaxChews))
 
         p.edit()
             .putStringSet(KEY_CLAIMED_CHESTS, nextClaimed)
@@ -259,7 +363,9 @@ internal object CalendarRewardStore {
         context: Context,
         date: LocalDate,
         tier: DailyHealthTier,
-        today: LocalDate = LocalDate.now()
+        today: LocalDate = LocalDate.now(),
+        actualPhoneSeconds: Long? = null,
+        dailyGoalSeconds: Long? = null
     ): StampStreakGrantResult? {
         if (!CalendarStreakPolicy.isPositiveStamp(tier)) return null
         val p = prefs(context)
@@ -272,7 +378,9 @@ internal object CalendarRewardStore {
         mergedTiers.keys.removeAll { it.isBefore(cutoff) }
         mergedTiers[date] = tier
 
-        val availablePoints = UserRewardStore.getReward(context).currentPoints
+        val userReward = UserRewardStore.getReward(context)
+        val availablePoints = userReward.currentPoints
+        val maxChews = com.example.itv.domain.reward.LevelRewardPolicy.maxDogChewsForLevel(userReward.currentLevel)
         val summary = CalendarStreakPolicy.evaluateStreak(
             dayTiers = mergedTiers,
             today = effectiveToday,
@@ -289,17 +397,31 @@ internal object CalendarRewardStore {
             resultingStreak = resultingStreak,
             tier = tier,
             currentShields = snapshot.streakShieldCount,
-            claimedMilestones = snapshot.claimedStreakMilestones
+            claimedMilestones = snapshot.claimedStreakMilestones,
+            maxShields = maxChews
         )
+
+        // 개입 없이 건강하게 지킨 유저를 위한 아침 자율 조절 보너스 + 여유 휴식 비율 보너스(최대 +15%)
+        val completedMissionsOnDate = UserRewardStore.getMissionCountForDate(context, date)
+        val autonomous = com.example.itv.domain.reward.DailyRestRewardPolicy.computeAutonomousDaySettlement(
+            tier = tier,
+            completedMissionsOnDate = completedMissionsOnDate,
+            actualPhoneSeconds = actualPhoneSeconds,
+            dailyGoalSeconds = dailyGoalSeconds
+        )
+
+        val combinedExp = payout.totalExp + autonomous.totalExp
+        val combinedPoints = payout.totalPoints + autonomous.totalPoints
 
         val rewardResult = UserRewardStore.grantBonusReward(
             context = context,
-            expGain = payout.totalExp,
-            pointGain = payout.totalPoints
+            expGain = combinedExp,
+            pointGain = combinedPoints
         )
 
+        val nextMaxChews = com.example.itv.domain.reward.LevelRewardPolicy.maxDogChewsForLevel(rewardResult.newLevel)
         val nextShields = (snapshot.streakShieldCount + payout.shieldsGained)
-            .coerceIn(0, CalendarStreakPolicy.MAX_STREAK_SHIELDS)
+            .coerceIn(0, maxOf(maxChews, nextMaxChews))
         val nextBest = maxOf(snapshot.bestStreak, summary.bestStreak, resultingStreak)
         val nextClaimedMilestones = snapshot.claimedStreakMilestones +
             payout.unlockedMilestones.map { it.requiredDays }
@@ -325,6 +447,17 @@ internal object CalendarRewardStore {
             recentDayTiers = mergedTiers
         )
 
+        StampInkStyleStore.syncWithStreak(
+            context = context,
+            currentStreak = resultingStreak,
+            bestStreak = nextBest
+        )
+        com.example.itv.infrastructure.widget.ItvWidgetUpdater.refreshInBackgroundThrottled(
+            context = context,
+            minIntervalMs = 3_000L,
+            force = true
+        )
+
         return StampStreakGrantResult(
             date = date,
             tier = tier,
@@ -332,12 +465,18 @@ internal object CalendarRewardStore {
             dailyBonusExp = payout.dailyBonus.exp,
             dailyBonusPoints = payout.dailyBonus.points,
             unlockedMilestones = payout.unlockedMilestones,
-            totalExpGained = payout.totalExp,
-            totalPointsGained = payout.totalPoints,
+            totalExpGained = combinedExp,
+            totalPointsGained = rewardResult.pointsGained,
             shieldsGained = payout.shieldsGained,
             overflowShieldBonusPoints = payout.overflowShieldBonusPoints,
             didLevelUp = rewardResult.didLevelUp,
-            newLevel = rewardResult.newLevel
+            newLevel = rewardResult.newLevel,
+            autonomousExpGained = autonomous.totalExp,
+            autonomousPointsGained = autonomous.totalPoints,
+            autonomousWalksGranted = autonomous.autonomousWalkSlots,
+            spareRestBonusPercent = autonomous.spareRestBonusPercent,
+            spareRestMinutes = autonomous.spareRestMinutes,
+            creditedAutonomousRestSeconds = autonomous.creditedAutonomousRestSeconds
         )
     }
 
@@ -392,7 +531,15 @@ internal object CalendarRewardStore {
     ) {
         val p = prefs(context)
         val local = if (mergeWithLocal) getSnapshot(context) else CalendarRewardSnapshot(streakShieldCount = 0)
-        val merged = mergeSnapshots(local = local, remote = remote, mergeWithLocal = mergeWithLocal)
+        val userMaxChews = com.example.itv.domain.reward.LevelRewardPolicy.maxDogChewsForLevel(
+            UserRewardStore.getReward(context).currentLevel
+        )
+        val merged = mergeSnapshots(
+            local = local,
+            remote = remote,
+            mergeWithLocal = mergeWithLocal,
+            maxShields = maxOf(userMaxChews, CalendarStreakPolicy.MAX_STREAK_SHIELDS)
+        )
 
         val editor = p.edit()
             .putBoolean(KEY_INITIALIZED, true)
@@ -429,9 +576,9 @@ internal object CalendarRewardStore {
     internal fun mergeSnapshots(
         local: CalendarRewardSnapshot,
         remote: CalendarRewardSnapshot,
-        mergeWithLocal: Boolean
+        mergeWithLocal: Boolean,
+        maxShields: Int = CalendarStreakPolicy.MAX_STREAK_SHIELDS
     ): CalendarRewardSnapshot {
-        val maxShields = CalendarStreakPolicy.MAX_STREAK_SHIELDS
         if (!mergeWithLocal) {
             return remote.copy(
                 streakShieldCount = remote.streakShieldCount.coerceIn(0, maxShields),
@@ -616,7 +763,7 @@ internal object CalendarRewardStore {
 
     private fun readSnapshot(p: SharedPreferences): CalendarRewardSnapshot {
         val shields = p.getInt(KEY_STREAK_SHIELDS, DEFAULT_STARTER_SHIELDS)
-            .coerceIn(0, CalendarStreakPolicy.MAX_STREAK_SHIELDS)
+            .coerceIn(0, com.example.itv.domain.reward.LevelRewardPolicy.ABSOLUTE_MAX_DOG_CHEWS)
         val best = p.getInt(KEY_BEST_STREAK, 0).coerceAtLeast(0)
         val protected = p.getStringSet(KEY_PROTECTED_DATES, emptySet())
             ?.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }

@@ -28,9 +28,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,7 +55,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -72,6 +71,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.itv.domain.reward.MonthlyChestTier
 import com.example.itv.infrastructure.reward.MonthlyChestClaimResult
+import com.example.itv.presentation.components.DogChewIcon
 import com.example.itv.presentation.components.ItvCardSurface
 import com.example.itv.presentation.components.ItvGreen
 import com.example.itv.presentation.components.ItvInkBorder
@@ -124,8 +124,6 @@ private val GoldBurstColors = arrayOf(
 private class PuppyStageScratch {
     val path1 = Path()
     val path2 = Path()
-    val path3 = Path()
-    val path4 = Path()
 }
 
 /**
@@ -172,13 +170,24 @@ internal fun MonthlyChestOpeningOverlay(
             }
         }
     }
-
+    val seatedBodySprites by produceState(
+        initialValue = StampCharacterBitmapCache.getCachedSeatedBodySprites(character.id),
+        key1 = context,
+        key2 = character.id
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) {
+                StampCharacterBitmapCache.getSeatedBodySprites(context, character)
+            }
+        }
+    }
     // Choreography animatables (all read strictly inside Canvas draw phase for zero recomposition jank)
     val puppyAlpha = remember(request) { Animatable(0f) }
     val runInProgress = remember(request) { Animatable(0f) }          // 0 -> 1: 뒤에서 상자 왼쪽을 돌아 정면 앞으로 달려옴
     val dropNodProgress = remember(request) { Animatable(0f) }        // 0 -> 1 -> 0: 고개를 숙여 열쇠 내려놓기
     val keyDropProgress = remember(request) { Animatable(0f) }        // 0 -> 1: 입에서 상자 앞 바닥으로 열쇠 톡!
-    val stepBackProgress = remember(request) { Animatable(0f) }       // 0 -> 1: 상자 왼쪽 뒤로 살짝 물러나 구경
+    val stepBackProgress = remember(request) { Animatable(0f) }       // 0 -> 1: 상자 왼쪽 옆으로 천천히 뒷걸음질
+    val sitProgress = remember(request) { Animatable(0f) }            // 0 -> 1: 상자 옆 바닥에 앞발 짚고 얌전히 착석
     val keyLiftProgress = remember(request) { Animatable(0f) }        // 0 -> 1: 바닥 열쇠가 떠올라 열쇠구멍 정조준
     val keyInsertProgress = remember(request) { Animatable(0f) }      // 0 -> 1: 열쇠 날이 열쇠구멍 안으로 쏙! 삽입
     val keyTurnProgress = remember(request) { Animatable(0f) }        // 0 -> 1: 열쇠 90도 회전(딸깍!)
@@ -188,11 +197,11 @@ internal fun MonthlyChestOpeningOverlay(
     val seamGlow = remember(request) { Animatable(0f) }               // 0 -> 1: 열리기 직전 상자 틈새 빛 새어나옴
     val chestSquash = remember(request) { Animatable(1f) }            // 열리기 직전 쫀득한 스쿼시
     val chestOpenProgress = remember(request) { Animatable(0f) }      // 0 -> 1: 단일 힌지 뚜껑 활짝 열림
-    val silhouetteRiseProgress = remember(request) { Animatable(0f) } // 0 -> 1: 상자 속에서 검은 실루엣 + 빛 상승
+    val silhouetteRiseProgress = remember(request) { Animatable(0f) } // 0 -> 1: 상자 속에서 보물 더미 + 빛 상승
     val burstProgress = remember(request) { Animatable(0f) }          // 0 -> 1: 열림 순간 충격파 + 별빛 폭발
-    val puppyCheer = remember(request) { Animatable(0f) }             // 0 -> 1: 강아지 기쁨 점프
+    val barkProgress = remember(request) { Animatable(0f) }           // 0 -> 1: 상자 열린 뒤 기쁘게 2번 짖기
+    val happyTongueProgress = remember(request) { Animatable(0f) }    // 0 -> 1: 2번 짖은 뒤 혀 내밀며 해맑은 미소!
 
-    var phaseCaption by remember(request) { mutableStateOf("강아지가 ${request.tier.keyLabel}를 물고 달려오고 있어요!") }
     var showRewardCard by remember(request) { mutableStateOf(false) }
 
     // Unclipped full-dialog canvas aligned 0.0px to the card's stage placeholder (just like DailyStampRitualOverlay!)
@@ -226,7 +235,6 @@ internal fun MonthlyChestOpeningOverlay(
         delay(90)
 
         // Phase 2: 상자 앞에 멈춰 고개를 숙이고 열쇠를 톡! 내려놓음 (해맑은 혀 내민 미소로 전환!)
-        phaseCaption = "상자 앞에 ${request.tier.keyLabel}를 놓아주었어요!"
         dropNodProgress.animateTo(1f, animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing))
         coroutineScope {
             launch {
@@ -243,15 +251,18 @@ internal fun MonthlyChestOpeningOverlay(
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         delay(90)
 
-        // Phase 3: 강아지가 상자 왼쪽 옆으로 통통 물러나 구경하며 상자 전면 시야 확보
+        // Phase 3: 강아지가 상자 왼쪽 옆으로 종종걸음으로 천천히 뒷걸음질 친 뒤 바닥에 착석!
         stepBackProgress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 420, easing = CubicBezierEasing(0.28f, 0.0f, 0.24f, 1f))
+            animationSpec = tween(durationMillis = 880, easing = CubicBezierEasing(0.32f, 0.0f, 0.28f, 1.0f))
         )
-        delay(100)
+        sitProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+        )
+        delay(80)
 
         // Phase 4a: 바닥의 열쇠가 떠올라 뼈다귀 자물쇠 열쇠구멍 정중앙을 정확히 조준
-        phaseCaption = "뼈다귀 자물쇠 구멍에 ${request.tier.keyLabel}를 꽂는 중..."
         keyLiftProgress.animateTo(
             targetValue = 1f,
             animationSpec = tween(durationMillis = 420, easing = CubicBezierEasing(0.26f, 0.0f, 0.20f, 1.0f))
@@ -274,7 +285,6 @@ internal fun MonthlyChestOpeningOverlay(
         delay(110)
 
         // Phase 4c: 꽂힌 열쇠를 90도 돌려 딸깍! 해제 + 자물쇠 걸쇠가 위로 튕겨 열림!
-        phaseCaption = "열쇠를 돌려 자물쇠를 열고 있어요..."
         coroutineScope {
             launch {
                 keyTurnProgress.animateTo(
@@ -294,7 +304,6 @@ internal fun MonthlyChestOpeningOverlay(
         delay(100)
 
         // Phase 4d: 풀린 자물쇠 팝! 이탈 + 상자 틈새 눈부신 빛 + 스쿼시 예비 동작
-        phaseCaption = "딸깍! 상자 안에서 눈부신 빛이 새어 나와요!"
         coroutineScope {
             launch {
                 lockPopProgress.animateTo(
@@ -321,8 +330,7 @@ internal fun MonthlyChestOpeningOverlay(
             }
         }
 
-        // Phase 5: 보물상자 활짝 열림 + 상자 속 검은 실루엣 & 등급별 광채 상승 + 강아지 기쁨 점프!
-        phaseCaption = "${request.tier.title} 속 신비한 빛이 피어올랐어요!"
+        // Phase 5: 보물상자 활짝 열림 + 보물 공개 + 꼬리 흔들기 + 기쁘게 2번 짖은 뒤 혀 내밀며 해맑은 미소!
         coroutineScope {
             launch {
                 chestOpenProgress.animateTo(
@@ -344,14 +352,22 @@ internal fun MonthlyChestOpeningOverlay(
                 )
             }
             launch {
-                puppyCheer.animateTo(1f, animationSpec = tween(durationMillis = 220))
-                puppyCheer.animateTo(0f, animationSpec = tween(durationMillis = 200))
-                puppyCheer.animateTo(0.78f, animationSpec = tween(durationMillis = 190))
-                puppyCheer.animateTo(0f, animationSpec = tween(durationMillis = 200))
+                // 상자 뚜껑이 활짝 열린 직후: 기쁘게 2번 짖고 -> 혀를 내밀며 해맑게 웃기!
+                delay(210)
+                barkProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 660, easing = LinearEasing)
+                )
+                happyTongueProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMedium)
+                )
             }
         }
         showRewardCard = true
     }
+
+    com.example.itv.presentation.components.PauseSeasonalMotionWhileActive()
 
     Dialog(
         onDismissRequest = { if (showRewardCard) onDismiss() },
@@ -438,15 +454,6 @@ internal fun MonthlyChestOpeningOverlay(
                             }
                     )
 
-                    // Dynamic Status Caption
-                    Text(
-                        text = phaseCaption,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = textInk,
-                        textAlign = TextAlign.Center
-                    )
-
                     // Reward Breakdown Card (reveals smoothly once chest opens)
                     AnimatedVisibility(
                         visible = showRewardCard,
@@ -491,16 +498,19 @@ internal fun MonthlyChestOpeningOverlay(
                                         )
                                         if (shieldsDisplay > 0) {
                                             RewardChip(
-                                                label = "스트릭 보호권",
-                                                value = "🛡️ +${shieldsDisplay}",
-                                                accent = Color(0xFF25789A)
+                                                label = "강아지 껌",
+                                                value = "+${shieldsDisplay}",
+                                                accent = Color(0xFFB87324),
+                                                leadingIcon = {
+                                                    DogChewIcon(modifier = Modifier.size(17.dp))
+                                                }
                                             )
                                         }
                                     }
 
                                     if (overflowPts > 0L) {
                                         Text(
-                                            text = "보호권이 최대 보유량이라 +${overflowPts} P로 전환 지급되었어요!",
+                                            text = "강아지 껌이 최대 보유량이라 +${overflowPts} P로 전환 지급되었어요!",
                                             fontSize = 11.sp,
                                             color = subInk,
                                             textAlign = TextAlign.Center
@@ -572,30 +582,35 @@ internal fun MonthlyChestOpeningOverlay(
                 val wFactor = (stageW / 320.dp.toPx()).coerceIn(0.84f, 1.08f)
                 val glowPhase = glowPhaseState.value
 
-                // 1. Exact shared ChestGeometry (0.0px alignment for lock, keyhole, lid, floor & silhouette!)
-                val chestSize = minOf(stageW * 0.68f, 218.dp.toPx())
+                // 1. Exact shared ChestGeometry (slight right balance leaves a clean diagonal side corridor!)
+                val chestSize = minOf(stageW * 0.72f, 236.dp.toPx())
+                val chestCenterX = stageCenter.x + 16.dp.toPx() * wFactor
                 val chestRect = Rect(
-                    left = stageCenter.x - chestSize * 0.5f,
+                    left = chestCenterX - chestSize * 0.5f,
                     top = stageCenter.y - chestSize * 0.52f,
-                    right = stageCenter.x + chestSize * 0.5f,
+                    right = chestCenterX + chestSize * 0.5f,
                     bottom = stageCenter.y + chestSize * 0.48f
                 )
                 val chestGeo = computeChestGeometry(chestRect)
                 val openP = chestOpenProgress.value
                 val riseP = silhouetteRiseProgress.value
-                val silhouetteWorldCenter = Offset(
+                val moundPeakH = chestGeo.u * when (request.tier) {
+                    MonthlyChestTier.BRONZE -> 0.068f
+                    MonthlyChestTier.SILVER -> 0.145f
+                    MonthlyChestTier.GOLD -> 0.235f
+                }
+                val treasureWorldCenter = Offset(
                     x = chestGeo.cx,
-                    y = chestGeo.baseTop + chestGeo.u * 0.045f -
-                        chestGeo.u * (0.055f + lightSpec.riseHeightFactor) * riseP
+                    y = chestGeo.baseTop - moundPeakH * 0.58f * riseP
                 )
 
                 // Soft stage ambient radiance behind chest
-                val stageGlowR = chestSize * (0.64f + 0.44f * riseP * (lightSpec.haloRadiusFactor / 0.28f).coerceAtMost(1.8f))
+                val stageGlowR = chestSize * (0.58f + 0.34f * riseP * (lightSpec.haloRadiusFactor / 0.28f).coerceAtMost(1.6f))
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            lightSpec.midColor.copy(alpha = ((if (isDark) 0.12f else 0.22f) + 0.24f * riseP).coerceIn(0f, 0.52f)),
-                            lightSpec.outerColor.copy(alpha = (0.14f * riseP).coerceIn(0f, 0.22f)),
+                            lightSpec.midColor.copy(alpha = ((if (isDark) 0.10f else 0.18f) + 0.18f * riseP).coerceIn(0f, 0.42f)),
+                            lightSpec.outerColor.copy(alpha = (0.10f * riseP).coerceIn(0f, 0.18f)),
                             Color.Transparent
                         ),
                         center = Offset(chestGeo.cx, chestGeo.baseTop - chestGeo.u * 0.04f),
@@ -605,38 +620,44 @@ internal fun MonthlyChestOpeningOverlay(
                     center = Offset(chestGeo.cx, chestGeo.baseTop - chestGeo.u * 0.04f)
                 )
 
-                // 2. Puppy 2.5D path & exact DailyStampRitualOverlay proportions!
+                // 2. Puppy diagonal approach from BACK-LEFT -> FRONT-RIGHT beside chest, then slow
+                //    backward-stepping (뒷걸음질) to beside the chest, sitting still until the chest opens!
                 val rp = runInProgress.value
                 val nodP = dropNodProgress.value
                 val dropP = keyDropProgress.value
                 val stepBackP = stepBackProgress.value
+                val sitP = sitProgress.value
                 val pAlpha = puppyAlpha.value
-                val cheer = puppyCheer.value
 
-                // Phase 1: Starts far behind chest -> curves cleanly around left flank -> front-left of chest at 0.86x (exact stamp size!)
-                val startX = chestGeo.cx - 42.dp.toPx() * wFactor
-                val startY = chestGeo.baseBottom - 196.dp.toPx()
-                val arriveX = chestGeo.cx - 32.dp.toPx() * wFactor
+                // Phase 1: Trots diagonally from far BACK-LEFT (small) -> FRONT-LEFT beside chest (full size)!
+                val startX = chestGeo.chestLeft - 92.dp.toPx() * wFactor
+                val startY = chestGeo.baseBottom - 126.dp.toPx()
+                val arriveX = chestGeo.chestLeft - 8.dp.toPx() * wFactor
                 val arriveY = chestGeo.baseBottom + 28.dp.toPx()
-                val flankCurveX = -sin(rp * PI.toFloat()) * 62.dp.toPx() * wFactor
+                val flankCurveX = -sin(rp * PI.toFloat()) * 16.dp.toPx() * wFactor
                 val runFootX = lerpChestFloat(startX, arriveX, rp) + flankCurveX
                 val runFootY = lerpChestFloat(startY, arriveY, rp)
-                val runScale = lerpChestFloat(0.44f, 0.86f, rp)
+                val runScale = lerpChestFloat(0.36f, 0.74f, rp)
 
-                // Phase 3: Hops left-first then slightly behind-left of chest so depth-swap has 0px visual pop!
-                val watchX = chestGeo.cx - 102.dp.toPx() * wFactor
-                val watchY = chestGeo.baseBottom - 10.dp.toPx()
-                val stepEaseX = 1f - (1f - stepBackP) * (1f - stepBackP)
-                val stepEaseY = stepBackP * stepBackP
-                val stepDoubleHop = if (stepBackP in 0.01f..0.99f) {
-                    abs(sin(stepBackP * 2f * PI.toFloat())) * 13.dp.toPx()
+                // Phase 3: Slow careful backward-stepping (4 gentle tip-toe steps) to sit beside the chest
+                val watchX = chestGeo.chestLeft - 44.dp.toPx() * wFactor
+                val watchY = chestGeo.baseBottom + 14.dp.toPx()
+                val isSteppingBack = stepBackP in 0.005f..0.995f
+                val backStepWave = stepBackP * 4f * PI.toFloat()
+                val stepBackBounce = if (isSteppingBack) {
+                    abs(sin(backStepWave)) * 4.2.dp.toPx()
+                } else {
+                    0f
+                }
+                val backWaddleDeg = if (isSteppingBack) {
+                    sin(backStepWave) * 2.8f
                 } else {
                     0f
                 }
 
-                val puppyFootX = lerpChestFloat(runFootX, watchX, stepEaseX) + nodP * 6.dp.toPx()
-                val puppyGroundY = lerpChestFloat(runFootY, watchY, stepEaseY)
-                val pScale = lerpChestFloat(runScale, 0.54f, stepBackP)
+                val puppyFootX = lerpChestFloat(runFootX, watchX, stepBackP) + nodP * 10.dp.toPx()
+                val puppyGroundY = lerpChestFloat(runFootY, watchY, stepBackP)
+                val pScale = lerpChestFloat(runScale, 0.58f, stepBackP)
 
                 val stepPhase = rp * 7.5f * PI.toFloat()
                 val isGalloping = rp < 0.985f
@@ -645,48 +666,57 @@ internal fun MonthlyChestOpeningOverlay(
                 } else {
                     0f
                 }
-                val cheerJump = cheer * 16.dp.toPx()
-                val puppyFootY = puppyGroundY - runStrideBounce - stepDoubleHop - cheerJump
+                val puppyFootY = puppyGroundY - runStrideBounce - stepBackBounce
 
-                // EXACT 1:1 DailyStampRitualOverlay head & body proportions!
+                // Unified sprite body & chibi head proportions; seated posture lifts chest slightly so
+                // straight chubby front legs and torso are clearly visible in the exact same line-art style.
                 val spriteSizePx = 264.dp.toPx() * pScale
                 val unit = 104.dp.toPx() * 0.86f * pScale
                 val headW = unit * character.headScaleAtRest
                 val headH = headW / character.aspectRatio
 
+                val barkPulse = computeDoubleBarkPulse(barkProgress.value)
+                val tongueP = happyTongueProgress.value.coerceIn(0f, 1.12f)
+                val barkHeadBobPx = -4.2.dp.toPx() * barkPulse
+
                 val strideBobPx = if (isGalloping) -abs(sin(stepPhase)) * 4.5.dp.toPx() * pScale else 0f
-                val neckY = if (isGalloping) {
-                    puppyFootY - spriteSizePx * 0.395f
-                } else {
-                    // Grounded plush 4-paw body neck join (matching DailyStampRitualOverlay)
-                    puppyFootY - unit * 0.94f
-                }
-                val headBottomY = neckY + headH * (if (isGalloping) 0.25f else 0.22f) + strideBobPx + nodP * 14.dp.toPx()
+                val standingNeckY = puppyFootY - spriteSizePx * 0.395f
+                val standingHeadBottomY = standingNeckY + headH * 0.25f + strideBobPx + nodP * 12.dp.toPx()
+                // Keep head locked seamlessly to the exact same sprite neck height when seated (zero vertical jump!)
+                val seatedHeadBottomY = (puppyGroundY - spriteSizePx * 0.395f) + headH * 0.25f - 2.dp.toPx() + barkHeadBobPx
+                val headBottomY = lerpChestFloat(standingHeadBottomY, seatedHeadBottomY, sitP)
                 val headTopY = headBottomY - headH
                 val headLeft = puppyFootX - headW * 0.50f
                 val headCenter = Offset(puppyFootX, headTopY + headH * 0.50f)
 
                 val keyFullLength = chestGeo.u * 0.37f
-                val keyInMouthLength = (headW * 0.42f).coerceIn(keyFullLength * 0.46f, keyFullLength * 1.04f)
+                // Full-proportioned key aligned so ONLY the bare smooth middle shaft sits in the puppy's mouth
+                // (bow & collars stay completely clear to the right; teeth stay completely clear to the left!)
+                val keyInMouthLength = (headW * 0.86f).coerceIn(keyFullLength * 0.84f, keyFullLength * 1.12f)
                 val keyStillInMouth = dropP < 0.02f
 
                 val headTiltDeg = when {
-                    isGalloping -> sin(stepPhase) * 2.2f
+                    isGalloping -> sin(stepPhase) * 2.4f + 2.0f
                     nodP > 0.01f -> nodP * 12f
-                    stepBackP in 0.01f..0.99f -> sin(stepBackP * 2f * PI.toFloat()) * -5.5f
-                    else -> 5.0f * cheer
+                    isSteppingBack -> backWaddleDeg * 1.15f
+                    barkPulse > 0.01f -> 6.5f * barkPulse
+                    else -> 0f
                 }
 
-                // Exact mouth position inside head-local and head-rotated world space (0.0px release continuity!)
+                // Exact bare-shaft grip: in drawRewardKey, bare smooth shaft sits at +0.135*L from center;
+                // after scaleX = -1f flip, shifting center right by +0.135*L puts the bare shaft dead-center in the mouth!
                 val mouthLocalPos = character.landmarks.toCanvasOffset(
                     nx = 0.515f,
-                    ny = 0.722f,
+                    ny = 0.740f,
                     imgLeft = headLeft,
                     imgTop = headTopY,
                     imgW = headW,
                     imgH = headH
                 )
-                val keyMouthLocalCenter = Offset(mouthLocalPos.x - headW * 0.015f, mouthLocalPos.y + headH * 0.015f)
+                val keyMouthLocalCenter = Offset(
+                    x = mouthLocalPos.x + keyInMouthLength * 0.135f,
+                    y = mouthLocalPos.y
+                )
                 val tiltRad = headTiltDeg * (PI / 180.0)
                 val relMx = keyMouthLocalCenter.x - headCenter.x
                 val relMy = keyMouthLocalCenter.y - headCenter.y
@@ -695,139 +725,13 @@ internal fun MonthlyChestOpeningOverlay(
                     y = headCenter.y + (relMx * sin(tiltRad) + relMy * cos(tiltRad)).toFloat()
                 )
 
-                val drawPuppyAction: DrawScope.() -> Unit = {
-                    if (pAlpha > 0.01f) {
-                        // Subtle dust puffs trailing behind paws while galloping in
-                        if (isGalloping && rp in 0.06f..0.94f) {
-                            drawRunDustPuffs(
-                                footX = puppyFootX,
-                                groundY = puppyGroundY,
-                                scale = pScale,
-                                phase = rp * 7.5f,
-                                isDark = isDark
-                            )
-                        }
-
-                        // Grounded soft contact shadow directly under puppy's floor plane
-                        val liftRatio = ((runStrideBounce + stepDoubleHop + cheerJump) / 85.dp.toPx()).coerceIn(0f, 0.38f)
-                        val shadowRx = 72.dp.toPx() * pScale * (1f - liftRatio * 0.55f)
-                        val shadowRy = shadowRx * 0.34f
-                        drawOval(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF2B231E).copy(alpha = 0.22f * pAlpha),
-                                    Color(0xFF2B231E).copy(alpha = 0.09f * pAlpha),
-                                    Color.Transparent
-                                ),
-                                center = Offset(puppyFootX, puppyGroundY + 3.dp.toPx() * pScale),
-                                radius = (shadowRx * 1.08f).coerceAtLeast(1f)
-                            ),
-                            topLeft = Offset(puppyFootX - shadowRx, puppyGroundY + 3.dp.toPx() * pScale - shadowRy),
-                            size = Size(shadowRx * 2f, shadowRy * 2f)
-                        )
-
-                        // Puppy body: exact 6-frame gallop while running, seamless plush 4-paw standing body once stopped!
-                        if (isGalloping && gallopFrames.isNotEmpty()) {
-                            val frameIdx = ((rp * 15f).toInt()).mod(gallopFrames.size)
-                            val bodyBmp: ImageBitmap = gallopFrames[frameIdx]
-                            val bodyLeft = (puppyFootX - spriteSizePx * 0.50f).roundToInt()
-                            val bodyTop = (puppyFootY - spriteSizePx * 0.90f).roundToInt()
-                            val dim = spriteSizePx.roundToInt().coerceAtLeast(1)
-                            drawImage(
-                                image = bodyBmp,
-                                dstOffset = IntOffset(bodyLeft, bodyTop),
-                                dstSize = IntSize(dim, dim),
-                                alpha = pAlpha
-                            )
-                        } else {
-                            val tailWagPhase = glowPhase * 4f * PI.toFloat() + cheer * 4.5f
-                            drawPlushStandingPuppyBody(
-                                anchorX = puppyFootX,
-                                anchorY = puppyFootY,
-                                unit = unit,
-                                headW = headW,
-                                headBottomY = headBottomY,
-                                headH = headH,
-                                character = character,
-                                tailWagPhase = tailWagPhase,
-                                cheerAmount = cheer,
-                                alpha = pAlpha,
-                                scratch = puppyScratch
-                            )
-                        }
-
-                        // Exact stamp-puppy chibi head + exact cheerful GOLD face + key clenched naturally in mouth!
-                        withTransform({
-                            rotate(degrees = headTiltDeg, pivot = headCenter)
-                        }) {
-                            simpleHeadBitmap?.let { bmp ->
-                                drawImage(
-                                    image = bmp,
-                                    dstOffset = IntOffset(headLeft.roundToInt(), headTopY.roundToInt()),
-                                    dstSize = IntSize(
-                                        headW.roundToInt().coerceAtLeast(1),
-                                        headH.roundToInt().coerceAtLeast(1)
-                                    ),
-                                    alpha = pAlpha
-                                )
-                            }
-
-                            // 1) Behind-key face parts: blush cheeks, cheerful ^ ^ eyes, and open mouth cavity when biting
-                            drawStampGoldFaceUpper(
-                                character = character,
-                                imgLeft = headLeft,
-                                imgTop = headTopY,
-                                imgW = headW,
-                                imgH = headH,
-                                isBitingKey = keyStillInMouth,
-                                alpha = pAlpha,
-                                scratch = puppyScratch
-                            )
-
-                            // 2) Key held horizontally inside mouth (bow on right, blade tip on left -> zero flip later!)
-                            if (keyStillInMouth) {
-                                val keyBobRot = -5f + if (isGalloping) sin(stepPhase) * 3.0f else nodP * 4f
-                                withTransform({
-                                    scale(scaleX = -1f, scaleY = 1f, pivot = keyMouthLocalCenter)
-                                }) {
-                                    drawRewardKey(
-                                        tier = request.tier,
-                                        center = keyMouthLocalCenter,
-                                        length = keyInMouthLength,
-                                        rotationDeg = -keyBobRot,
-                                        alpha = pAlpha
-                                    )
-                                }
-                            }
-
-                            // 3) Front-of-key face parts: upper curved smile lip + glossy nose (or joyful pink tongue smile!)
-                            drawStampGoldFaceLowerAndNose(
-                                character = character,
-                                imgLeft = headLeft,
-                                imgTop = headTopY,
-                                imgW = headW,
-                                imgH = headH,
-                                isBitingKey = keyStillInMouth,
-                                alpha = pAlpha,
-                                scratch = puppyScratch
-                            )
-                        }
-                    }
-                }
-
                 // =========================================================================
-                // TRUE 2.5D DEPTH ORDER (PAINTER'S ALGORITHM)
-                //   1. Puppy if physically BEHIND the chest ground plane (`puppyGroundY < chestGeo.baseBottom`)
-                //   2. Monthly Treasure Chest (with its own internal back-to-front layers!)
-                //   3. Puppy if physically IN FRONT OF the chest (`puppyGroundY >= chestGeo.baseBottom`)
-                //   4. Dropped Key -> Floating Key -> Inserting & Turning inside Exact Keyhole!
-                //   5. Opening Light Shockwave & Tier Sparkle Burst
+                // CONSISTENT FOREGROUND DEPTH ORDER (ZERO CHEST PENETRATION / Z-POP!)
+                //   1. Monthly Treasure Chest (with piled tier treasure inside cavity)
+                //   2. Puppy cleanly beside the left side of the chest (slow 뒷걸음질 -> seated still -> tail wag!)
+                //   3. Dropped Key -> Lift & Turn Front-On -> Thin Edge-On Insert -> Clockwise 90° Turn!
+                //   4. Opening Shimmer & Sparkle Burst over the piled treasure
                 // =========================================================================
-                val puppyBehindChest = puppyGroundY < chestGeo.baseBottom
-                if (puppyBehindChest) {
-                    drawPuppyAction()
-                }
-
                 val squashY = chestSquash.value
                 val squashX = 2f - squashY
                 val chestPivot = Offset(chestGeo.cx, chestGeo.baseBottom)
@@ -850,11 +754,225 @@ internal fun MonthlyChestOpeningOverlay(
                     )
                 }
 
-                if (!puppyBehindChest) {
-                    drawPuppyAction()
+                if (pAlpha > 0.01f) {
+                    // Subtle dust puffs trailing behind paws while trotting diagonally in from back-left
+                    if (isGalloping && rp in 0.06f..0.94f) {
+                        drawRunDustPuffs(
+                            footX = puppyFootX,
+                            groundY = puppyGroundY,
+                            scale = pScale,
+                            phase = rp * 7.5f,
+                            isDark = isDark
+                        )
+                    }
+
+                    // Grounded soft contact shadow directly under puppy's floor plane
+                    val liftRatio = ((runStrideBounce + stepBackBounce) / 85.dp.toPx()).coerceIn(0f, 0.35f)
+                    val seatedShadowBonus = 1f + sitP * 0.14f
+                    val shadowCenterX = puppyFootX - sitP * unit * 0.10f
+                    val shadowRx = 72.dp.toPx() * pScale * seatedShadowBonus * (1f - liftRatio * 0.55f)
+                    val shadowRy = shadowRx * 0.32f
+                    drawOval(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF2B231E).copy(alpha = 0.22f * pAlpha),
+                                Color(0xFF2B231E).copy(alpha = 0.09f * pAlpha),
+                                Color.Transparent
+                            ),
+                            center = Offset(shadowCenterX, puppyGroundY + 3.dp.toPx() * pScale),
+                            radius = (shadowRx * 1.08f).coerceAtLeast(1f)
+                        ),
+                        topLeft = Offset(shadowCenterX - shadowRx, puppyGroundY + 3.dp.toPx() * pScale - shadowRy),
+                        size = Size(shadowRx * 2f, shadowRy * 2f)
+                    )
+
+                    // BODY RENDERING:
+                    // - Running / slow backward-stepping (reverse frames + waddle) / dropping key: unified gallopFrames
+                    // - Seated beside chest (`sitP >= 0.05f`): kitbashed SeatedBodySprites built DIRECTLY from
+                    //   `itv_gallop_front_06` (100% real artist torso, straight front legs, paws, and fluffy tail!)
+                    //   so legs & ink outlines are pixel-for-pixel identical to walk-in; sits completely still
+                    //   until the chest opens (`openP > 0.12f`), then wags tail joyfully!
+                    val bodyLeft = (puppyFootX - spriteSizePx * 0.50f).roundToInt()
+                    val bodyTop = (puppyFootY - spriteSizePx * 0.90f).roundToInt()
+                    val dim = spriteSizePx.roundToInt().coerceAtLeast(1)
+                    val seatedSprites = seatedBodySprites
+                    if (sitP >= 0.05f && seatedSprites != null) {
+                        val sitSettle = ((sitP - 0.05f) / 0.95f).coerceIn(0f, 1f)
+                        val wagStrength = ((openP - 0.12f) / 0.32f).coerceIn(0f, 1f)
+                        val tailWagDeg = if (wagStrength > 0.01f) {
+                            sin(glowPhase * 12f * PI.toFloat()) * 24f * wagStrength
+                        } else {
+                            0f
+                        }
+
+                        // 1) Real extracted fluffy cloud tail behind left hip (wags only after chest opens!)
+                        val tailPivot = Offset(
+                            x = bodyLeft + dim * seatedSprites.tailPivotNx,
+                            y = bodyTop + dim * seatedSprites.tailPivotNy
+                        )
+                        withTransform({
+                            if (abs(tailWagDeg) > 0.05f) {
+                                rotate(degrees = tailWagDeg, pivot = tailPivot)
+                            }
+                        }) {
+                            drawImage(
+                                image = seatedSprites.tail,
+                                dstOffset = IntOffset(bodyLeft, bodyTop),
+                                dstSize = IntSize(dim, dim),
+                                alpha = pAlpha * (0.35f + 0.65f * sitSettle)
+                            )
+                        }
+
+                        // Crisp wag-motion arcs right outside the tail tip ONLY after chest opens
+                        if (wagStrength > 0.15f) {
+                            val wagColor = character.outlineColor.copy(
+                                alpha = (0.34f * wagStrength * pAlpha).coerceIn(0f, 0.40f)
+                            )
+                            val wagStroke = Stroke(
+                                width = (spriteSizePx * 0.010f).coerceIn(1.3f, 2.2.dp.toPx()),
+                                cap = StrokeCap.Round
+                            )
+                            val wagCenter = Offset(bodyLeft + dim * 0.22f, bodyTop + dim * 0.68f)
+                            val rInner = dim * 0.088f
+                            val rOuter = dim * 0.128f
+                            drawArc(
+                                color = wagColor,
+                                startAngle = 165f,
+                                sweepAngle = 62f,
+                                useCenter = false,
+                                topLeft = Offset(wagCenter.x - rInner, wagCenter.y - rInner),
+                                size = Size(rInner * 2f, rInner * 2f),
+                                style = wagStroke
+                            )
+                            drawArc(
+                                color = wagColor.copy(alpha = wagColor.alpha * 0.72f),
+                                startAngle = 172f,
+                                sweepAngle = 52f,
+                                useCenter = false,
+                                topLeft = Offset(wagCenter.x - rOuter, wagCenter.y - rOuter),
+                                size = Size(rOuter * 2f, rOuter * 2f),
+                                style = wagStroke
+                            )
+                        }
+
+                        // 2) Tucked seated hind haunches + real cropped `06` hind paws smoothly unfolding behind torso
+                        val hindPivot = Offset(bodyLeft + dim * 0.50f, bodyTop + dim * 0.88f)
+                        val hindScaleX = 0.72f + 0.28f * sitSettle
+                        val hindScaleY = 0.84f + 0.16f * sitSettle
+                        val hindDropY = (1f - sitSettle) * (-dim * 0.025f)
+                        withTransform({
+                            translate(left = 0f, top = hindDropY)
+                            scale(scaleX = hindScaleX, scaleY = hindScaleY, pivot = hindPivot)
+                        }) {
+                            drawImage(
+                                image = seatedSprites.hindLegs,
+                                dstOffset = IntOffset(bodyLeft, bodyTop),
+                                dstSize = IntSize(dim, dim),
+                                alpha = pAlpha * sitSettle
+                            )
+                        }
+
+                        // 3) 100% real artist torso + two straight planted front legs from `itv_gallop_front_06`!
+                        drawImage(
+                            image = seatedSprites.frontBody,
+                            dstOffset = IntOffset(bodyLeft, bodyTop),
+                            dstSize = IntSize(dim, dim),
+                            alpha = pAlpha
+                        )
+                    } else {
+                        val bodyBmp: ImageBitmap? = when {
+                            isGalloping && gallopFrames.isNotEmpty() -> {
+                                val frameIdx = ((rp * 15f).toInt()).mod(gallopFrames.size)
+                                gallopFrames[frameIdx]
+                            }
+                            isSteppingBack && gallopFrames.isNotEmpty() -> {
+                                // Reverse frame order at gentle pace for authentic backward stepping (뒷걸음질)!
+                                val revIdx = ((stepBackP * 6.5f).toInt()).mod(gallopFrames.size)
+                                gallopFrames[gallopFrames.size - 1 - revIdx]
+                            }
+                            gallopFrames.isNotEmpty() -> gallopFrames.last()
+                            else -> null
+                        }
+                        bodyBmp?.let { bmp ->
+                            withTransform({
+                                if (abs(backWaddleDeg) > 0.05f) {
+                                    rotate(degrees = backWaddleDeg, pivot = Offset(puppyFootX, puppyFootY))
+                                }
+                            }) {
+                                drawImage(
+                                    image = bmp,
+                                    dstOffset = IntOffset(bodyLeft, bodyTop),
+                                    dstSize = IntSize(dim, dim),
+                                    alpha = pAlpha
+                                )
+                            }
+                        }
+                    }
+
+                    // Exact stamp-puppy chibi head + cheerful GOLD face + matching mouth gripping key!
+                    withTransform({
+                        rotate(degrees = headTiltDeg, pivot = headCenter)
+                    }) {
+                        simpleHeadBitmap?.let { bmp ->
+                            drawImage(
+                                image = bmp,
+                                dstOffset = IntOffset(headLeft.roundToInt(), headTopY.roundToInt()),
+                                dstSize = IntSize(
+                                    headW.roundToInt().coerceAtLeast(1),
+                                    headH.roundToInt().coerceAtLeast(1)
+                                ),
+                                alpha = pAlpha
+                            )
+                        }
+
+                        // 1) Behind-key face parts: rosy cheeks, cheerful ^ ^ eyes, and subtle mouth shadow behind the shaft
+                        drawStampGoldFaceUpper(
+                            character = character,
+                            imgLeft = headLeft,
+                            imgTop = headTopY,
+                            imgW = headW,
+                            imgH = headH,
+                            isBitingKey = keyStillInMouth,
+                            alpha = pAlpha,
+                            scratch = puppyScratch
+                        )
+
+                        // 2) Full unclipped key clamped by its smooth center shaft (bow protrudes right, teeth protrude left!)
+                        if (keyStillInMouth) {
+                            val keyBobRot = -4f + if (isGalloping) sin(stepPhase) * 2.5f else nodP * 4f
+                            withTransform({
+                                scale(scaleX = -1f, scaleY = 1f, pivot = keyMouthLocalCenter)
+                            }) {
+                                drawRewardKey(
+                                    tier = request.tier,
+                                    center = keyMouthLocalCenter,
+                                    length = keyInMouthLength,
+                                    rotationDeg = -keyBobRot,
+                                    alpha = pAlpha
+                                )
+                            }
+                        }
+
+                        // 3) Front-of-key face parts:
+                        //    - gripping key -> smooth upper lip
+                        //    - waiting/sitting -> closed happy smile (no tongue!)
+                        //    - chest opened -> joyful 2x bark + sound waves -> bright tongue-out smile!
+                        drawStampGoldFaceLowerAndNose(
+                            character = character,
+                            imgLeft = headLeft,
+                            imgTop = headTopY,
+                            imgW = headW,
+                            imgH = headH,
+                            isBitingKey = keyStillInMouth,
+                            barkPulse = barkPulse,
+                            tongueProgress = tongueP,
+                            alpha = pAlpha,
+                            scratch = puppyScratch
+                        )
+                    }
                 }
 
-                // 3. Dropped Key -> Floor Rest (right-front) -> Lift on open RIGHT side -> Slide LEFT INTO Keyhole -> 3D 90° Turn!
+                // 3. Dropped Key -> Lift & Turn Front-On -> Thin Edge-On Insert -> Clockwise 90° Turn!
                 val lp = lockPopProgress.value
                 if (!keyStillInMouth && lp < 0.94f) {
                     val liftP = keyLiftProgress.value
@@ -867,21 +985,10 @@ internal fun MonthlyChestOpeningOverlay(
                         x = chestGeo.keyholeCenter.x + shakeX + popArcX,
                         y = chestGeo.keyholeCenter.y + popArcY
                     )
-                    // Lands cleanly in front-right of chest, 100% clear of the puppy watching on the left!
-                    val keyGroundPos = Offset(chestGeo.cx + 26.dp.toPx() * wFactor, chestGeo.baseBottom + 24.dp.toPx())
-                    // Approaches from the completely unobstructed right side pointing slightly UP-LEFT into liveKeyhole!
-                    val approachAngleDeg = 18f
-                    val approachRad = approachAngleDeg * (PI / 180.0)
-                    // Direction FROM keyhole OUT toward the key bow (right-downward along +18°!)
-                    val outDirX = cos(approachRad).toFloat()
-                    val outDirY = sin(approachRad).toFloat()
-                    val preInsertGapPx = 15.dp.toPx()
-
-                    // Exact world center of key when its tip (left side after scaleX=-1) hovers preInsertGapPx right of keyhole
-                    val approachCenter = Offset(
-                        x = liveKeyhole.x + outDirX * (preInsertGapPx + keyFullLength * 0.46f),
-                        y = liveKeyhole.y + outDirY * (preInsertGapPx + keyFullLength * 0.46f)
-                    )
+                    // Lands cleanly in front of chest, 100% clear of the puppy watching on the left!
+                    val keyGroundPos = Offset(chestGeo.cx + 22.dp.toPx() * wFactor, chestGeo.baseBottom + 24.dp.toPx())
+                    // Pre-insertion hover position slightly forward/below keyhole before pushing straight into lock (-Z)
+                    val preInsertPos = Offset(liveKeyhole.x, liveKeyhole.y + 4.dp.toPx())
 
                     if (liftP < 0.005f) {
                         // Phase 2: Key arcs smoothly from exact rotated mouth position onto the ground in front of chest!
@@ -893,7 +1000,7 @@ internal fun MonthlyChestOpeningOverlay(
                         }
                         val kx = lerpChestFloat(mouthReleaseWorldPos.x, keyGroundPos.x, dropP)
                         val ky = lerpChestFloat(mouthReleaseWorldPos.y, keyGroundPos.y, dropP) - arcY - bounceY
-                        val kRot = lerpChestFloat(headTiltDeg - 5f, 6f, dropP)
+                        val kRot = lerpChestFloat(headTiltDeg - 4f, 6f, dropP)
                         val kLen = lerpChestFloat(keyInMouthLength, keyFullLength * 0.90f, dropP)
 
                         // Ground contact shadow beneath the resting key
@@ -925,72 +1032,91 @@ internal fun MonthlyChestOpeningOverlay(
                             )
                         }
                     } else if (insertP < 0.005f) {
-                        // Phase 4a: Key levitates gracefully on the clear right side and aims its tip dead-center at keyhole!
-                        val liftArcX = sin(liftP * PI.toFloat()) * 16.dp.toPx()
-                        val liftArcY = -sin(liftP * PI.toFloat()) * 8.dp.toPx()
-                        val kx = lerpChestFloat(keyGroundPos.x, approachCenter.x, liftP) + liftArcX
-                        val ky = lerpChestFloat(keyGroundPos.y, approachCenter.y, liftP) + liftArcY
-                        val kRot = lerpChestFloat(6f, approachAngleDeg, liftP)
-                        val kLen = lerpChestFloat(keyFullLength * 0.90f, keyFullLength, liftP)
+                        // Phase 4a: Key levitates up to front keyhole & turns 3D-inward so only its thin edge faces the viewer!
+                        val liftArcX = sin(liftP * PI.toFloat()) * 14.dp.toPx()
+                        val liftArcY = -sin(liftP * PI.toFloat()) * 10.dp.toPx()
+                        val kx = lerpChestFloat(keyGroundPos.x, preInsertPos.x, liftP) + liftArcX
+                        val ky = lerpChestFloat(keyGroundPos.y, preInsertPos.y, liftP) + liftArcY
 
                         // Fading floor shadow as key lifts into the air
                         val floorShadowA = (0.20f * (1f - liftP)).coerceIn(0f, 0.20f)
                         if (floorShadowA > 0.01f) {
                             drawOval(
                                 color = Color(0xFF2B231E).copy(alpha = floorShadowA),
-                                topLeft = Offset(keyGroundPos.x - kLen * 0.36f, keyGroundPos.y + 5.dp.toPx()),
-                                size = Size(kLen * 0.72f, 6.5.dp.toPx())
+                                topLeft = Offset(keyGroundPos.x - keyFullLength * 0.34f, keyGroundPos.y + 5.dp.toPx()),
+                                size = Size(keyFullLength * 0.68f, 6.5.dp.toPx())
                             )
                         }
 
                         // Soft magical aura around floating key
-                        val auraA = (0.36f * sin(liftP * PI.toFloat())).coerceIn(0f, 0.40f)
+                        val auraA = (0.34f * sin(liftP * PI.toFloat())).coerceIn(0f, 0.38f)
                         if (auraA > 0.01f) {
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(lightSpec.midColor.copy(alpha = auraA), Color.Transparent),
                                     center = Offset(kx, ky),
-                                    radius = kLen * 0.56f
+                                    radius = keyFullLength * 0.52f
                                 ),
-                                radius = kLen * 0.56f,
+                                radius = keyFullLength * 0.52f,
                                 center = Offset(kx, ky)
                             )
                         }
 
-                        val kCenter = Offset(kx, ky)
-                        withTransform({
-                            rotate(degrees = kRot, pivot = kCenter)
-                            scale(scaleX = -1f, scaleY = 1f, pivot = kCenter)
-                        }) {
-                            drawRewardKey(
+                        // Perspective transition: broadside key turns straight into the chest (-Z), revealing thin edge-on bow!
+                        val turnIntoLockT = ((liftP - 0.12f) / 0.66f).coerceIn(0f, 1f)
+                        val broadsideAlpha = (1f - ((liftP - 0.56f) / 0.20f).coerceIn(0f, 1f))
+                        val edgeOnAlpha = ((liftP - 0.52f) / 0.24f).coerceIn(0f, 1f)
+
+                        if (broadsideAlpha > 0.01f) {
+                            val perspScaleX = (cos(turnIntoLockT * PI * 0.5).toFloat()).coerceIn(0.08f, 1f)
+                            val kRot = lerpChestFloat(6f, 0f, turnIntoLockT)
+                            val kLen = lerpChestFloat(keyFullLength * 0.90f, keyFullLength * 0.96f, liftP)
+                            val kCenter = Offset(kx, ky)
+                            withTransform({
+                                rotate(degrees = kRot, pivot = kCenter)
+                                scale(scaleX = -perspScaleX, scaleY = 1f, pivot = kCenter)
+                            }) {
+                                drawRewardKey(
+                                    tier = request.tier,
+                                    center = kCenter,
+                                    length = kLen,
+                                    rotationDeg = 0f,
+                                    alpha = broadsideAlpha
+                                )
+                            }
+                        }
+                        if (edgeOnAlpha > 0.01f) {
+                            drawFrontEdgeOnKey(
                                 tier = request.tier,
-                                center = kCenter,
-                                length = kLen,
-                                rotationDeg = 0f
+                                center = Offset(kx, ky),
+                                keyLength = keyFullLength,
+                                depthScale = lerpChestFloat(1.10f, 1.24f, edgeOnAlpha),
+                                rotationDeg = 0f,
+                                alpha = edgeOnAlpha
                             )
                         }
                     } else {
-                        // Phase 4b -> 4c -> 4d: Key blade slides STRAIGHT INTO liveKeyhole from the clear right
-                        // side (clipped at exact keyhole mouth!) and performs a 3D 90° axial turn to unlock!
+                        // Phase 4b -> 4c -> 4d: Front-facing THIN EDGE-ON key pushes straight INTO liveKeyhole (-Z)
+                        // and rotates strictly CLOCKWISE 90° (0° vertical | -> +90° horizontal —)!
                         val keyAlpha = (1f - lp * 1.08f).coerceIn(0f, 1f)
-                        val slideDist = preInsertGapPx + keyFullLength * 0.31f
-                        // In flipped local space (scaleX = -1 around keyhole), local -X extends OUTSIDE to the right,
-                        // and local +X enters INSIDE the keyhole (all teeth slide completely inside while collar & bow stay visible)!
-                        val localCenterX = -(preInsertGapPx + keyFullLength * 0.46f) + slideDist * insertP
+                        val insertEase = 1f - (1f - insertP) * (1f - insertP)
+                        val keyCenter = Offset(
+                            x = liveKeyhole.x,
+                            y = lerpChestFloat(preInsertPos.y, liveKeyhole.y, insertEase)
+                        )
+                        // Perspective shrink as the key pushes straight away from the viewer into the front lock!
+                        val depthScale = lerpChestFloat(1.24f, 0.92f, insertEase)
+                        // Exact CLOCKWISE 90° rotation around the keyhole center (+90° in Android Canvas = clockwise!)
+                        val clockwiseAngleDeg = 90f * turnP + lp * 28f
 
-                        // 3D axial twist of the protruding key handle as it turns 90° clockwise around the keyhole axis!
-                        val turnRad = turnP * (PI.toFloat() * 0.5f)
-                        val bowScaleY = (0.28f + 0.72f * abs(cos(turnRad))).coerceIn(0.28f, 1f)
-                        val torqueSweepDeg = -24f * sin(turnP * PI.toFloat() * 0.5f) + lp * 32f
-
-                        // Glowing 90° turning motion arc right around the keyhole!
-                        if (turnP > 0.04f && keyAlpha > 0.02f) {
-                            val arcR = chestGeo.lockHeight * 0.96f
+                        // Crisp clockwise 90° motion arc from 12 o'clock (-90°) clockwise to 3 o'clock (0°)!
+                        if (turnP > 0.03f && keyAlpha > 0.02f) {
+                            val arcR = chestGeo.lockHeight * 0.94f
                             val arcAlpha = (sin(turnP * PI.toFloat()) * 0.90f * keyAlpha).coerceIn(0f, 1f)
                             drawArc(
                                 color = lightSpec.coreColor.copy(alpha = arcAlpha),
-                                startAngle = -50f,
-                                sweepAngle = 115f * turnP,
+                                startAngle = -90f,
+                                sweepAngle = 90f * turnP,
                                 useCenter = false,
                                 topLeft = Offset(liveKeyhole.x - arcR, liveKeyhole.y - arcR),
                                 size = Size(arcR * 2f, arcR * 2f),
@@ -998,57 +1124,27 @@ internal fun MonthlyChestOpeningOverlay(
                             )
                         }
 
-                        // Keyhole-aligned local space: origin = liveKeyhole, rotate(approachAngleDeg + torque),
-                        // then flip X so drawRewardKey's bow sits outside to the right and its tip slides into x = 0!
-                        withTransform({
-                            translate(left = liveKeyhole.x, top = liveKeyhole.y)
-                            rotate(degrees = approachAngleDeg + torqueSweepDeg, pivot = Offset.Zero)
-                            scale(scaleX = -1f, scaleY = 1f, pivot = Offset.Zero)
-                        }) {
-                            clipRect(
-                                left = -keyFullLength * 1.6f,
-                                top = -keyFullLength * 0.9f,
-                                right = 1.6.dp.toPx(),
-                                bottom = keyFullLength * 0.9f
-                            ) {
-                                withTransform({
-                                    if (turnP > 0.005f) {
-                                        scale(scaleX = 1f, scaleY = bowScaleY, pivot = Offset.Zero)
-                                    }
-                                }) {
-                                    drawRewardKey(
-                                        tier = request.tier,
-                                        center = Offset(localCenterX, 0f),
-                                        length = keyFullLength,
-                                        rotationDeg = 0f,
-                                        alpha = keyAlpha
-                                    )
-                                }
-                                // Subtle 3D metallic edge highlight on key bow while turning edge-on
-                                val edgeFactor = sin(turnRad).coerceIn(0f, 1f)
-                                if (edgeFactor > 0.15f) {
-                                    val edgeHalfH = keyFullLength * 0.055f
-                                    drawRoundRect(
-                                        color = lightSpec.coreColor.copy(alpha = (0.72f * edgeFactor * keyAlpha).coerceIn(0f, 1f)),
-                                        topLeft = Offset(localCenterX - keyFullLength * 0.42f, -edgeHalfH),
-                                        size = Size(keyFullLength * 0.40f, edgeHalfH * 2f),
-                                        cornerRadius = CornerRadius(edgeHalfH, edgeHalfH)
-                                    )
-                                }
-                            }
-
-                            // Crisp dark collar contact shadow right where the shaft enters the keyhole slot
-                            if (insertP > 0.25f) {
-                                val collarA = ((insertP - 0.25f) / 0.75f * 0.55f * keyAlpha).coerceIn(0f, 0.55f)
-                                drawCircle(
-                                    color = Color(0xFF1A120E).copy(alpha = collarA),
-                                    radius = chestGeo.keyholeRadius * 1.05f,
-                                    center = Offset.Zero
-                                )
-                            }
+                        // Soft shadow right at the keyhole collar as the key seats flush into the lock
+                        if (insertP > 0.25f) {
+                            val collarA = ((insertP - 0.25f) / 0.75f * 0.45f * keyAlpha).coerceIn(0f, 0.45f)
+                            drawCircle(
+                                color = Color(0xFF1A120E).copy(alpha = collarA),
+                                radius = chestGeo.keyholeRadius * 1.35f,
+                                center = liveKeyhole
+                            )
                         }
 
-                        // Crisp seating click glint when key slides home
+                        // Front-view thin metallic edge of the inserted key (never shows flat broadside silhouette!)
+                        drawFrontEdgeOnKey(
+                            tier = request.tier,
+                            center = keyCenter,
+                            keyLength = keyFullLength,
+                            depthScale = depthScale,
+                            rotationDeg = clockwiseAngleDeg,
+                            alpha = keyAlpha
+                        )
+
+                        // Crisp seating click glint when key pushes home
                         if (insertP > 0.72f && turnP < 0.20f) {
                             val seatGlint = sin(((insertP - 0.72f) / 0.28f) * PI.toFloat()).coerceIn(0f, 1f)
                             drawFourPointSparkle(
@@ -1059,7 +1155,7 @@ internal fun MonthlyChestOpeningOverlay(
                             )
                         }
 
-                        // Bright unlock sparkles right on the keyhole & popping shackle as key clicks!
+                        // Bright unlock sparkles right on the keyhole & popping shackle as clockwise 90° turn completes!
                         if (turnP > 0.55f && keyAlpha > 0.05f) {
                             val clickSpark = sin(((turnP - 0.55f) / 0.45f) * PI.toFloat()).coerceIn(0f, 1f)
                             drawFourPointSparkle(
@@ -1078,11 +1174,11 @@ internal fun MonthlyChestOpeningOverlay(
                     }
                 }
 
-                // 4. Tier-Scaled Opening Light Shockwave & Sparkle Burst radiating from the Mystery Silhouette!
+                // 4. Tier-Scaled Opening Light Shockwave & Sparkle Burst over the piled treasure!
                 val bp = burstProgress.value
                 if (bp > 0.01f) {
                     drawTierOpeningBurst(
-                        origin = silhouetteWorldCenter,
+                        origin = treasureWorldCenter,
                         progress = bp,
                         tier = request.tier,
                         spec = lightSpec,
@@ -1101,18 +1197,27 @@ private fun lerpChestFloat(start: Float, end: Float, fraction: Float): Float =
 private fun RewardChip(
     label: String,
     value: String,
-    accent: Color
+    accent: Color,
+    leadingIcon: (@Composable () -> Unit)? = null
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(
-            text = value,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = accent
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (leadingIcon != null) {
+                leadingIcon()
+            }
+            Text(
+                text = value,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = accent
+            )
+        }
         Text(
             text = label,
             fontSize = 11.sp,
@@ -1146,183 +1251,129 @@ private fun DrawScope.drawRunDustPuffs(
 }
 
 /**
- * Draws the standing/cheering plush 4-paw puppy body matching `DailyStampRitualOverlay`'s
- * exact fur, shading, outline stroke, and seamless neck-into-cheek silhouette:
- *   1) Fluffy wagging tail peeking behind the rump
- *   2) Grounded chubby hind paws
- *   3) Continuous plush white torso flowing cleanly under the cheeks
- *   4) Cute stubby front paws (lifting joyously on cheer hops!)
+ * Draws the front-on THIN EDGE-ON profile of a key inserted straight into a front-facing lock (-Z).
+ * Looking straight at the front of the chest, only the slim metallic edge thickness of the key bow
+ * and its central cylindrical hub are visible — rotating smoothly clockwise 0° (|) -> +90° (—).
  */
-private fun DrawScope.drawPlushStandingPuppyBody(
-    anchorX: Float,
-    anchorY: Float,
-    unit: Float,
-    headW: Float,
-    headBottomY: Float,
-    headH: Float,
-    character: StampCharacterSpec,
-    tailWagPhase: Float,
-    cheerAmount: Float,
-    alpha: Float,
-    scratch: PuppyStageScratch
+private fun DrawScope.drawFrontEdgeOnKey(
+    tier: MonthlyChestTier,
+    center: Offset,
+    keyLength: Float,
+    depthScale: Float,
+    rotationDeg: Float,
+    alpha: Float
 ) {
-    val furWhite = character.furColor.copy(alpha = alpha)
-    val furShade = character.furShadeColor.copy(alpha = alpha)
-    val outline = character.outlineColor.copy(alpha = alpha)
-    val strokeW = (unit * 0.035f).coerceIn(1.7f, 3.6.dp.toPx())
-    val stroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val bowH = keyLength * 0.44f * depthScale
+    val edgeW = (keyLength * 0.084f * depthScale).coerceAtLeast(3.2.dp.toPx())
+    val strokeW = (edgeW * 0.32f).coerceIn(1.3.dp.toPx(), 2.8.dp.toPx())
+    val ink = Color(0xFF2B231E).copy(alpha = alpha)
 
-    val bellyY = anchorY - unit * 0.26f
-    val neckJoinY = headBottomY - headH * 0.22f
-    val chestHalfW = unit * 0.56f
-    val neckHalfW = headW * 0.21f
+    val (lightCol, midCol, darkCol, gemCol) = when (tier) {
+        MonthlyChestTier.BRONZE -> arrayOf(
+            Color(0xFFB3BCC4), Color(0xFF6B747E), Color(0xFF393F46), Color(0xFFD9985A)
+        )
+        MonthlyChestTier.SILVER -> arrayOf(
+            Color(0xFFFFFFFF), Color(0xFFC4D6E4), Color(0xFF6B8599), Color(0xFF34D7F5)
+        )
+        MonthlyChestTier.GOLD -> arrayOf(
+            Color(0xFFFFF4A3), Color(0xFFE3AE2C), Color(0xFF945F08), Color(0xFFF04174)
+        )
+    }
 
-    // 1. Fluffy wagging tail peeking gently behind the left rump
-    val tailBase = Offset(anchorX - chestHalfW * 0.78f, bellyY - unit * 0.20f)
-    val wagDeg = -28f + sin(tailWagPhase) * (16f + cheerAmount * 14f)
     withTransform({
-        rotate(degrees = wagDeg, pivot = tailBase)
+        translate(left = center.x, top = center.y)
+        rotate(degrees = rotationDeg, pivot = Offset.Zero)
     }) {
-        val tailPath = scratch.path1.apply {
-            rewind()
-            moveTo(tailBase.x, tailBase.y + unit * 0.06f)
-            cubicTo(
-                tailBase.x - unit * 0.34f, tailBase.y - unit * 0.06f,
-                tailBase.x - unit * 0.44f, tailBase.y - unit * 0.42f,
-                tailBase.x - unit * 0.22f, tailBase.y - unit * 0.48f
-            )
-            cubicTo(
-                tailBase.x - unit * 0.04f, tailBase.y - unit * 0.52f,
-                tailBase.x - unit * 0.02f, tailBase.y - unit * 0.20f,
-                tailBase.x + unit * 0.06f, tailBase.y - unit * 0.12f
-            )
-            close()
+        // 1) Soft depth drop shadow behind the protruding edge-on key handle
+        drawRoundRect(
+            color = Color(0xFF1A120E).copy(alpha = 0.26f * alpha),
+            topLeft = Offset(-edgeW * 0.5f + 2.dp.toPx(), -bowH * 0.5f + 2.5.dp.toPx()),
+            size = Size(edgeW, bowH),
+            cornerRadius = CornerRadius(edgeW * 0.5f, edgeW * 0.5f)
+        )
+
+        // 2) Subtle central shaft collar hub anchoring straight into the keyhole center
+        val hubR = edgeW * 0.68f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(lightCol, midCol, darkCol),
+                center = Offset(-hubR * 0.2f, -hubR * 0.2f),
+                radius = hubR * 1.4f
+            ),
+            radius = hubR,
+            center = Offset.Zero,
+            alpha = alpha
+        )
+        drawCircle(color = ink, radius = hubR, center = Offset.Zero, style = Stroke(width = strokeW))
+
+        // 3) Thin vertical edge-on profile of the key bow (only metallic thickness visible from front!)
+        val edgeBrush = Brush.horizontalGradient(
+            colors = listOf(darkCol, lightCol, midCol, darkCol),
+            startX = -edgeW * 0.5f,
+            endX = edgeW * 0.5f
+        )
+        drawRoundRect(
+            brush = edgeBrush,
+            topLeft = Offset(-edgeW * 0.5f, -bowH * 0.5f),
+            size = Size(edgeW, bowH),
+            cornerRadius = CornerRadius(edgeW * 0.5f, edgeW * 0.5f),
+            alpha = alpha
+        )
+
+        // 4) Subtle raised tier edge-profile accents (strictly thin edge-on!)
+        when (tier) {
+            MonthlyChestTier.BRONZE -> {
+                // Slightly wider iron knuckle bumps at top & bottom of the bone-ring edge
+                val capH = edgeW * 0.72f
+                val capW = edgeW * 1.18f
+                for (sign in floatArrayOf(-1f, 1f)) {
+                    val cy = sign * (bowH * 0.38f)
+                    drawRoundRect(
+                        brush = edgeBrush,
+                        topLeft = Offset(-capW * 0.5f, cy - capH * 0.5f),
+                        size = Size(capW, capH),
+                        cornerRadius = CornerRadius(capH * 0.5f, capH * 0.5f),
+                        alpha = alpha
+                    )
+                    drawRoundRect(
+                        color = ink,
+                        topLeft = Offset(-capW * 0.5f, cy - capH * 0.5f),
+                        size = Size(capW, capH),
+                        cornerRadius = CornerRadius(capH * 0.5f, capH * 0.5f),
+                        style = Stroke(width = strokeW * 0.85f)
+                    )
+                }
+            }
+            MonthlyChestTier.SILVER, MonthlyChestTier.GOLD -> {
+                // Slim jeweled ridge glint right at the center of the metallic edge
+                val gemH = bowH * 0.24f
+                val gemW = edgeW * 0.62f
+                drawRoundRect(
+                    color = gemCol.copy(alpha = 0.92f * alpha),
+                    topLeft = Offset(-gemW * 0.5f, -gemH * 0.5f),
+                    size = Size(gemW, gemH),
+                    cornerRadius = CornerRadius(gemW * 0.5f, gemW * 0.5f)
+                )
+            }
         }
-        drawPath(
-            path = tailPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(furWhite, furShade),
-                startY = tailBase.y - unit * 0.50f,
-                endY = tailBase.y + unit * 0.08f
-            )
-        )
-        drawPath(path = tailPath, color = outline, style = stroke)
-    }
 
-    // 2. Cute chubby braced hind paws peeking slightly wider behind the torso
-    for (side in floatArrayOf(-1f, 1f)) {
-        val footCx = anchorX + side * unit * 0.44f
-        val footBottomY = anchorY - unit * 0.01f
-        val pawHalfW = unit * 0.175f
-        val pawH = unit * 0.22f
-        val hindPath = scratch.path2.apply {
-            rewind()
-            moveTo(anchorX + side * unit * 0.30f, bellyY - unit * 0.20f)
-            cubicTo(
-                anchorX + side * unit * 0.62f, bellyY - unit * 0.12f,
-                footCx + side * pawHalfW * 1.15f, footBottomY - pawH * 0.65f,
-                footCx + side * pawHalfW, footBottomY - pawH * 0.28f
-            )
-            cubicTo(
-                footCx + side * pawHalfW, footBottomY + pawH * 0.26f,
-                footCx - side * pawHalfW, footBottomY + pawH * 0.26f,
-                footCx - side * pawHalfW, footBottomY - pawH * 0.28f
-            )
-            lineTo(anchorX + side * unit * 0.24f, bellyY)
-            close()
-        }
-        drawPath(
-            path = hindPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(furShade, furWhite, furShade),
-                startY = bellyY - unit * 0.22f,
-                endY = footBottomY + pawH * 0.25f
-            )
+        // Crisp bright metallic specular ridge running along the thin front rim
+        drawLine(
+            color = Color.White.copy(alpha = 0.78f * alpha),
+            start = Offset(-edgeW * 0.14f, -bowH * 0.36f),
+            end = Offset(-edgeW * 0.14f, bowH * 0.36f),
+            strokeWidth = (edgeW * 0.22f).coerceAtLeast(1.1f),
+            cap = StrokeCap.Round
         )
-        drawPath(path = hindPath, color = outline, style = stroke)
-    }
 
-    // 3. Seamless Plush White Puppy Torso & Chest (open top fuses cleanly behind cheeks!)
-    val torsoOutline = scratch.path3.apply {
-        rewind()
-        moveTo(anchorX - neckHalfW, neckJoinY)
-        cubicTo(
-            anchorX - chestHalfW * 1.06f, lerpChestFloat(neckJoinY, bellyY, 0.36f),
-            anchorX - chestHalfW * 1.04f, lerpChestFloat(neckJoinY, bellyY, 0.84f),
-            anchorX - chestHalfW * 0.60f, bellyY
+        // Clean ink outline around the thin edge profile
+        drawRoundRect(
+            color = ink,
+            topLeft = Offset(-edgeW * 0.5f, -bowH * 0.5f),
+            size = Size(edgeW, bowH),
+            cornerRadius = CornerRadius(edgeW * 0.5f, edgeW * 0.5f),
+            style = Stroke(width = strokeW)
         )
-        quadraticTo(anchorX, bellyY + unit * 0.14f, anchorX + chestHalfW * 0.60f, bellyY)
-        cubicTo(
-            anchorX + chestHalfW * 1.04f, lerpChestFloat(neckJoinY, bellyY, 0.84f),
-            anchorX + chestHalfW * 1.06f, lerpChestFloat(neckJoinY, bellyY, 0.36f),
-            anchorX + neckHalfW, neckJoinY
-        )
-    }
-    val torsoFill = scratch.path4.apply {
-        rewind()
-        addPath(torsoOutline)
-        close()
-    }
-    drawPath(
-        path = torsoFill,
-        brush = Brush.verticalGradient(
-            colors = listOf(furWhite, furWhite, furShade.copy(alpha = 0.85f * alpha)),
-            startY = neckJoinY,
-            endY = bellyY + unit * 0.16f
-        )
-    )
-    drawPath(path = torsoOutline, color = outline, style = stroke)
-
-    // 4. Cute stubby front 솜방망이 paws planted neatly in front (lifting happily when cheering!)
-    val pawLift = cheerAmount * unit * 0.22f
-    val toeStrokeW = (strokeW * 0.66f).coerceAtLeast(1.3f)
-    for (side in floatArrayOf(-1f, 1f)) {
-        val shoulderX = anchorX + side * unit * 0.31f
-        val shoulderY = lerpChestFloat(neckJoinY, bellyY, 0.44f)
-        val pawCx = anchorX + side * (unit * 0.25f + cheerAmount * unit * 0.09f)
-        val pawBottomY = anchorY + unit * 0.02f - pawLift
-        val pawHalfW = unit * 0.155f
-        val pawRound = unit * 0.085f
-
-        val frontLegOutline = scratch.path2.apply {
-            rewind()
-            moveTo(shoulderX + side * unit * 0.10f, shoulderY)
-            cubicTo(
-                pawCx + side * pawHalfW * 1.08f, lerpChestFloat(shoulderY, pawBottomY, 0.55f),
-                pawCx + side * pawHalfW * 1.05f, pawBottomY - pawRound,
-                pawCx + side * pawHalfW, pawBottomY - pawRound * 0.55f
-            )
-            cubicTo(
-                pawCx + side * pawHalfW, pawBottomY + pawRound,
-                pawCx - side * pawHalfW, pawBottomY + pawRound,
-                pawCx - side * pawHalfW, pawBottomY - pawRound * 0.55f
-            )
-            cubicTo(
-                pawCx - side * pawHalfW * 0.96f, lerpChestFloat(pawBottomY, shoulderY, 0.45f),
-                shoulderX - side * unit * 0.08f, shoulderY + unit * 0.08f,
-                shoulderX - side * unit * 0.08f, shoulderY + unit * 0.02f
-            )
-        }
-        val frontLegFill = scratch.path4.apply {
-            rewind()
-            addPath(frontLegOutline)
-            close()
-        }
-        drawPath(
-            path = frontLegFill,
-            brush = Brush.verticalGradient(
-                colors = listOf(furWhite, furWhite, furShade),
-                startY = shoulderY,
-                endY = pawBottomY + pawRound
-            )
-        )
-        drawPath(path = frontLegOutline, color = outline, style = stroke)
-
-        // Two tiny cute toe lines on each front paw
-        val toeX1 = pawCx - pawHalfW * 0.30f
-        val toeX2 = pawCx + pawHalfW * 0.30f
-        drawLine(outline, Offset(toeX1, pawBottomY - pawRound * 0.18f), Offset(toeX1, pawBottomY + pawRound * 0.52f), toeStrokeW, StrokeCap.Round)
-        drawLine(outline, Offset(toeX2, pawBottomY - pawRound * 0.18f), Offset(toeX2, pawBottomY + pawRound * 0.52f), toeStrokeW, StrokeCap.Round)
     }
 }
 
@@ -1375,31 +1426,41 @@ private fun DrawScope.drawStampGoldFaceUpper(
     }
     drawPath(scratch.path2, color = outline, style = stroke)
 
-    // When holding the key in its mouth, draw the soft dark-pink lower mouth cavity BEHIND the key shaft
+    // When holding the key in its mouth, draw a compact soft mouth opening right behind the bare center shaft
     if (isBitingKey) {
-        val mc = pt(0.515f, 0.735f)
-        val mw = imgW * 0.145f
-        val mh = imgH * 0.078f
+        val mc = pt(0.515f, 0.746f)
+        val mw = imgW * 0.088f
+        val mh = imgH * 0.046f
         drawOval(
-            color = Color(0xFF8C3B4E).copy(alpha = 0.78f * alpha),
+            color = Color(0xFF8C3B4E).copy(alpha = 0.62f * alpha),
             topLeft = Offset(mc.x - mw * 0.5f, mc.y - mh * 0.5f),
             size = Size(mw, mh)
-        )
-        drawOval(
-            color = outline,
-            topLeft = Offset(mc.x - mw * 0.5f, mc.y - mh * 0.5f),
-            size = Size(mw, mh),
-            style = Stroke(width = (imgW * 0.020f).coerceAtLeast(1.6f))
         )
     }
 }
 
 /**
- * Exact 1:1 cheerful GOLD face from `DailyStampRitualOverlay.drawPuppyLiveExpression` (lower/front
- * layer drawn IN FRONT OF the key shaft):
- * - Glossy dark puppy nose + white specular highlight at exact (0.515, 0.612)
- * - When biting key: crisp white upper-muzzle bridge + curved smiling upper lip overlapping the key shaft!
- * - When key dropped: exact playful pink tongue & happy GOLD smile!
+ * Two crisp rhythmic celebratory barks over [progress] in 0f..1f:
+ * - Bark 1: 0.00..0.44
+ * - Pause:  0.44..0.52
+ * - Bark 2: 0.52..0.96
+ */
+private fun computeDoubleBarkPulse(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return when {
+        p in 0.001f..0.44f -> sin(((p / 0.44f) * PI)).toFloat().coerceIn(0f, 1f)
+        p in 0.52f..0.96f -> sin((((p - 0.52f) / 0.44f) * PI)).toFloat().coerceIn(0f, 1f)
+        else -> 0f
+    }
+}
+
+/**
+ * Exact 1:1 cheerful face (lower/front layer drawn IN FRONT OF the key shaft):
+ * - When biting key: ONLY the narrow center of the bare key shaft (`nx = 0.462..0.568`) is tucked
+ *   behind the character's smooth white upper lip (`mL -> mC -> mR`).
+ * - After dropping key & sitting beside chest: warm closed `'w'` smile (NO tongue yet!).
+ * - Right after chest opens (`barkPulse > 0.06f`): joyful rounded barking mouth + comic bark arcs (2x).
+ * - After 2nd bark (`tongueProgress > 0.02f`): bright GOLD smile with playful pink tongue popping out!
  */
 private fun DrawScope.drawStampGoldFaceLowerAndNose(
     character: StampCharacterSpec,
@@ -1408,6 +1469,8 @@ private fun DrawScope.drawStampGoldFaceLowerAndNose(
     imgW: Float,
     imgH: Float,
     isBitingKey: Boolean,
+    barkPulse: Float,
+    tongueProgress: Float,
     alpha: Float,
     scratch: PuppyStageScratch
 ) {
@@ -1419,57 +1482,134 @@ private fun DrawScope.drawStampGoldFaceLowerAndNose(
     val thinW = (imgW * 0.022f).coerceAtLeast(1.9f)
     val thinStroke = Stroke(width = thinW, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-    if (isBitingKey) {
-        // Subtle white upper-muzzle fur directly above the upper lip so the key visibly sits INSIDE the mouth
-        val mL = pt(0.415f, 0.675f)
-        val mC = pt(0.515f, 0.720f)
-        val mR = pt(0.615f, 0.675f)
-        val upperCover = scratch.path1.apply {
-            rewind()
-            moveTo(mL.x - imgW * 0.015f, mL.y - imgH * 0.055f)
-            lineTo(mR.x + imgW * 0.015f, mR.y - imgH * 0.055f)
-            lineTo(mR.x, mR.y)
-            quadraticTo(mC.x, mC.y, mL.x, mL.y)
-            close()
-        }
-        drawPath(upperCover, color = fur)
+    when {
+        isBitingKey -> {
+            // Tight white upper-lip mask strictly spanning the bare middle shaft (`nx = 0.462..0.568`)
+            // so ZERO pixels of the key's bow, collar, or teeth are ever clipped!
+            val mL = pt(0.456f, 0.696f)
+            val mC = pt(0.515f, 0.736f)
+            val mR = pt(0.574f, 0.696f)
+            val topL = pt(0.464f, 0.674f)
+            val topR = pt(0.566f, 0.674f)
 
-        // Crisp curved happy upper lip hugging the top edge of the gripped key shaft
-        val lipCurve = scratch.path2.apply {
-            rewind()
-            moveTo(mL.x, mL.y)
-            quadraticTo(mC.x, mC.y, mR.x, mR.y)
-        }
-        drawPath(lipCurve, color = outline, style = thinStroke)
-    } else {
-        // Exact playful pink tongue & big happy GOLD stamp smile!
-        val tL = pt(0.465f, 0.700f)
-        val tLB = pt(0.465f, 0.785f)
-        val cL = pt(0.465f, 0.858f)
-        val cR = pt(0.565f, 0.858f)
-        val tRB = pt(0.565f, 0.785f)
-        val tR = pt(0.565f, 0.700f)
-        val tongue = scratch.path1.apply {
-            rewind()
-            moveTo(tL.x, tL.y)
-            lineTo(tLB.x, tLB.y)
-            cubicTo(cL.x, cL.y, cR.x, cR.y, tRB.x, tRB.y)
-            lineTo(tR.x, tR.y)
-            close()
-        }
-        drawPath(tongue, color = Color(0xFFFF7FA3).copy(alpha = alpha))
-        drawPath(tongue, color = outline, style = thinStroke)
-        drawLine(outline, pt(0.515f, 0.715f), pt(0.515f, 0.790f), thinW * 0.72f, StrokeCap.Round)
+            val upperMuzzleWhite = scratch.path1.apply {
+                rewind()
+                moveTo(mL.x, mL.y)
+                lineTo(topL.x, topL.y)
+                lineTo(topR.x, topR.y)
+                lineTo(mR.x, mR.y)
+                quadraticTo(mC.x, mC.y, mL.x, mL.y)
+                close()
+            }
+            drawPath(upperMuzzleWhite, color = fur)
 
-        val mL = pt(0.415f, 0.675f)
-        val mC = pt(0.515f, 0.725f)
-        val mR = pt(0.615f, 0.675f)
-        val mouthTop = scratch.path2.apply {
-            rewind()
-            moveTo(mL.x, mL.y)
-            quadraticTo(mC.x, mC.y, mR.x, mR.y)
+            // Character's clean smooth upper smile lip resting right along the top edge of the gripped bare shaft
+            val mouthTop = scratch.path2.apply {
+                rewind()
+                moveTo(mL.x, mL.y)
+                quadraticTo(mC.x, mC.y, mR.x, mR.y)
+            }
+            drawPath(mouthTop, color = outline, style = thinStroke)
         }
-        drawPath(mouthTop, color = outline, style = thinStroke)
+
+        barkPulse > 0.06f -> {
+            // Joyful rounded "멍!" bark mouth (warm berry cavity + cute tiny pink inner tongue peek)
+            val openW = imgW * (0.115f + 0.055f * barkPulse)
+            val openH = imgH * (0.068f + 0.115f * barkPulse)
+            val mc = pt(0.515f, 0.732f + 0.012f * barkPulse)
+            val mouthTopLeft = Offset(mc.x - openW * 0.5f, mc.y - openH * 0.5f)
+            drawOval(
+                color = Color(0xFF9E3B55).copy(alpha = alpha),
+                topLeft = mouthTopLeft,
+                size = Size(openW, openH)
+            )
+            // Soft pink inner tongue curve at bottom of joyful open bark mouth
+            val innerTongueW = openW * 0.62f
+            val innerTongueH = openH * 0.42f
+            drawOval(
+                color = Color(0xFFFF88AB).copy(alpha = alpha),
+                topLeft = Offset(mc.x - innerTongueW * 0.5f, mc.y + openH * 0.08f),
+                size = Size(innerTongueW, innerTongueH)
+            )
+            drawOval(
+                color = outline,
+                topLeft = mouthTopLeft,
+                size = Size(openW, openH),
+                style = thinStroke
+            )
+
+            // Crisp celebratory bark sound-wave arcs radiating toward the chest!
+            val waveOrigin = pt(0.84f, 0.58f)
+            for (i in 0 until 2) {
+                val r = imgW * (0.070f + i * 0.062f + barkPulse * 0.045f)
+                val waveAlpha = (barkPulse * (0.92f - i * 0.24f) * alpha).coerceIn(0f, 1f)
+                drawArc(
+                    color = outline.copy(alpha = waveAlpha),
+                    startAngle = -42f,
+                    sweepAngle = 78f,
+                    useCenter = false,
+                    topLeft = Offset(waveOrigin.x - r, waveOrigin.y - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = Stroke(width = thinW * 0.92f, cap = StrokeCap.Round)
+                )
+            }
+        }
+
+        tongueProgress > 0.02f -> {
+            // Bright GOLD stamp smile with playful pink tongue smoothly popping out after the 2nd bark!
+            val tScale = tongueProgress.coerceIn(0f, 1.12f)
+            val tL = pt(0.465f, 0.700f)
+            val tLB = pt(0.465f, 0.700f + 0.085f * tScale)
+            val cL = pt(0.465f, 0.700f + 0.158f * tScale)
+            val cR = pt(0.565f, 0.700f + 0.158f * tScale)
+            val tRB = pt(0.565f, 0.700f + 0.085f * tScale)
+            val tR = pt(0.565f, 0.700f)
+            val tongue = scratch.path1.apply {
+                rewind()
+                moveTo(tL.x, tL.y)
+                lineTo(tLB.x, tLB.y)
+                cubicTo(cL.x, cL.y, cR.x, cR.y, tRB.x, tRB.y)
+                lineTo(tR.x, tR.y)
+                close()
+            }
+            drawPath(tongue, color = Color(0xFFFF7FA3).copy(alpha = alpha))
+            drawPath(tongue, color = outline, style = thinStroke)
+            if (tScale > 0.28f) {
+                drawLine(
+                    outline,
+                    pt(0.515f, 0.715f),
+                    pt(0.515f, 0.715f + 0.075f * tScale),
+                    thinW * 0.72f,
+                    StrokeCap.Round
+                )
+            }
+
+            val mL = pt(0.415f, 0.675f)
+            val mC = pt(0.515f, 0.725f)
+            val mR = pt(0.615f, 0.675f)
+            val mouthTop = scratch.path2.apply {
+                rewind()
+                moveTo(mL.x, mL.y)
+                quadraticTo(mC.x, mC.y, mR.x, mR.y)
+            }
+            drawPath(mouthTop, color = outline, style = thinStroke)
+        }
+
+        else -> {
+            // Warm smiling puppy mouth WITHOUT tongue while handing over the key & sitting beside the chest!
+            val p0 = pt(0.422f, 0.692f)
+            val c1 = pt(0.468f, 0.752f)
+            val mid = pt(0.515f, 0.686f)
+            val c2 = pt(0.562f, 0.752f)
+            val p1 = pt(0.608f, 0.692f)
+            val closedSmile = scratch.path2.apply {
+                rewind()
+                moveTo(p0.x, p0.y)
+                quadraticTo(c1.x, c1.y, mid.x, mid.y)
+                quadraticTo(c2.x, c2.y, p1.x, p1.y)
+            }
+            drawPath(closedSmile, color = outline, style = thinStroke)
+        }
     }
 
     // Exact glossy dark puppy nose at (0.515, 0.612)

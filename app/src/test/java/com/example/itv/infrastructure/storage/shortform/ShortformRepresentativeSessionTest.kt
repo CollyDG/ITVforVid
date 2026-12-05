@@ -97,4 +97,18 @@ class ShortformRepresentativeSessionTest {
         )
         assertEquals(900_000L, repPhoneMs)
     }
+
+    @Test
+    fun averageSessionMsComputesArithmeticMeanExcludingMicroSessions() {
+        val sessions = listOf(
+            session(20_000L),          // 20s micro-session (excluded)
+            session(10 * 60_000L),     // 10m nighttime escape
+            session(11 * 60_000L),     // 11m nighttime escape
+            session(18 * 60_000L),     // 18m daytime escape
+            session(19 * 60_000L)      // 19m daytime escape
+        )
+        // Arithmetic mean of (10, 11, 18, 19) = 14.5m = 870,000ms
+        val avgMs = ShortformPersonalStatsStore.calculateAverageSessionMs(sessions)
+        assertEquals(870_000L, avgMs)
+    }
 }

@@ -18,9 +18,9 @@ internal enum class MonthlyChestTier(
 ) {
     BRONZE(
         requiredHappyStamps = 5,
-        title = "동 보물상자",
-        shortTitle = "동 상자",
-        keyLabel = "동 뼈다귀 열쇠",
+        title = "나무 보물상자",
+        shortTitle = "나무 상자",
+        keyLabel = "무쇠 뼈다귀 열쇠",
         rewardExp = 60L,
         rewardPoints = 120L,
         bonusShields = 0
@@ -36,9 +36,9 @@ internal enum class MonthlyChestTier(
     ),
     GOLD(
         requiredHappyStamps = 20,
-        title = "금 보물상자",
-        shortTitle = "금 상자",
-        keyLabel = "금 왕관 열쇠",
+        title = "황동 보물상자",
+        shortTitle = "황동 상자",
+        keyLabel = "황동 왕관 열쇠",
         rewardExp = 250L,
         rewardPoints = 500L,
         bonusShields = 1
@@ -128,7 +128,13 @@ internal data class StampStreakGrantResult(
     val shieldsGained: Int,
     val overflowShieldBonusPoints: Long,
     val didLevelUp: Boolean,
-    val newLevel: Int
+    val newLevel: Int,
+    val autonomousExpGained: Long = 0L,
+    val autonomousPointsGained: Long = 0L,
+    val autonomousWalksGranted: Int = 0,
+    val spareRestBonusPercent: Int = 0,
+    val spareRestMinutes: Int = 0,
+    val creditedAutonomousRestSeconds: Long = 0L
 )
 
 /**
@@ -236,6 +242,29 @@ internal data class CalendarStreakSummary(
 )
 
 /**
+ * 아침 첫 스탬프가 부정 등급(슬픔/화남/아픔)으로 기존 연속 스트릭을 끊게 될 때
+ * 사용자에게 보호권 또는 포인트 사용 여부를 묻기 위한 UI 상태 모델.
+ */
+internal data class StreakBreakPromptState(
+    val date: LocalDate,
+    val tier: DailyHealthTier,
+    val priorStreak: Int,
+    val availableShields: Int,
+    val availablePoints: Long,
+    val pointCost: Long = CalendarStreakPolicy.SHIELD_COST_POINTS,
+    val isTestPreview: Boolean = false
+) {
+    val preferredSource: StreakProtectionSource?
+        get() = when {
+            availableShields > 0 -> StreakProtectionSource.SHIELD
+            availablePoints >= pointCost -> StreakProtectionSource.POINTS
+            else -> null
+        }
+
+    val canProtect: Boolean get() = preferredSource != null
+}
+
+/**
  * 캘린더 날짜 셀에 연속 스트릭 연결 띠와 불꽃(🔥) 배지를 그리기 위한 순수 시각 메타데이터.
  */
 internal data class CalendarDayStreakVisual(
@@ -286,7 +315,8 @@ internal object CalendarStreakPolicy {
         resultingStreak: Int,
         tier: DailyHealthTier,
         currentShields: Int,
-        claimedMilestones: Set<Int>
+        claimedMilestones: Set<Int>,
+        maxShields: Int = MAX_STREAK_SHIELDS
     ): StreakRewardPayoutPlan {
         val dailyBonus = StreakRewardConfig.dailyStampBonusFor(resultingStreak, tier)
         val unlocked = findNewlyUnlockedMilestones(resultingStreak, claimedMilestones)
@@ -295,8 +325,9 @@ internal object CalendarStreakPolicy {
         val milestonePoints = unlocked.sumOf { it.rewardPoints }
         val rawBonusShields = unlocked.sumOf { it.bonusShields }
 
-        val safeShields = currentShields.coerceIn(0, MAX_STREAK_SHIELDS)
-        val shieldRoom = (MAX_STREAK_SHIELDS - safeShields).coerceAtLeast(0)
+        val effectiveMax = maxShields.coerceAtLeast(MAX_STREAK_SHIELDS)
+        val safeShields = currentShields.coerceIn(0, effectiveMax)
+        val shieldRoom = (effectiveMax - safeShields).coerceAtLeast(0)
         val shieldsGained = rawBonusShields.coerceAtMost(shieldRoom)
         val overflowShields = (rawBonusShields - shieldsGained).coerceAtLeast(0)
         val overflowBonusPoints = overflowShields * OVERFLOW_SHIELD_BONUS_POINTS
@@ -417,6 +448,58 @@ internal object CalendarStreakPolicy {
             autoShieldCandidateDate = autoShieldCandidate,
             autoProtectionSource = autoProtectionSource,
             isTodayProjectedPositive = isPositiveStamp(todayTier) || isPositiveStamp(todayProjectedTier)
+        )
+    }
+
+    /**
+     * [date] 직전 날까지 실제로 이어져 오던 연속 스트릭 일수를 계산합니다.
+     * 아침 첫 스탬프가 부정 등급(슬픔/화남/아픔)일 때 스트릭이 끊기는 상황인지 판별하는 데 사용됩니다.
+     */
+    fun evaluatePriorStreakBefore(
+        date: LocalDate,
+        dayTiers: Map<LocalDate, DailyHealthTier>,
+        protectedDates: Set<LocalDate>
+    ): Int = walkBackwardStreak(
+        startDate = date.minusDays(1),
+        dayTiers = dayTiers,
+        protectedDates = protectedDates
+    ).first
+
+    /**
+     * 아침에 처음 도장을 찍는 순간 스트릭이 끊기는지 판별하여,
+     * 사용자에게 보호권 사용(또는 포인트 사용) 여부를 물을 팝업 상태를 반환합니다.
+     * - 양성 스탬프(GOLD/SILVER), 이미 보호된 날짜, 또는 기존 스트릭이 0일이면 `null`을 반환합니다.
+     */
+    fun evaluateStreakBreakPrompt(
+        date: LocalDate,
+        tier: DailyHealthTier,
+        dayTiers: Map<LocalDate, DailyHealthTier>,
+        protectedDates: Set<LocalDate>,
+        availableShields: Int,
+        availablePoints: Long,
+        isTestPreview: Boolean = false
+    ): StreakBreakPromptState? {
+        if (isPositiveStamp(tier) ||
+            tier == DailyHealthTier.NO_DATA ||
+            tier == DailyHealthTier.IN_PROGRESS ||
+            date in protectedDates
+        ) {
+            return null
+        }
+        val priorStreak = evaluatePriorStreakBefore(
+            date = date,
+            dayTiers = dayTiers,
+            protectedDates = protectedDates
+        )
+        if (priorStreak < 1) return null
+        return StreakBreakPromptState(
+            date = date,
+            tier = tier,
+            priorStreak = priorStreak,
+            availableShields = availableShields.coerceAtLeast(0),
+            availablePoints = availablePoints.coerceAtLeast(0L),
+            pointCost = SHIELD_COST_POINTS,
+            isTestPreview = isTestPreview
         )
     }
 

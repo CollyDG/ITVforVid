@@ -65,7 +65,8 @@ internal data class PendingAmbiguousSleepSelection(
     val hasPersonalProfile: Boolean,
     val isMorningAuto: Boolean,
     val selectedCharacter: StampCharacterSpec,
-    val sourceCellBounds: Rect?
+    val sourceCellBounds: Rect?,
+    val isSleepOnlyConfirm: Boolean = false
 )
 
 /**
@@ -137,7 +138,11 @@ internal fun PreStampSleepSelectionDialog(
                     color = titleColor
                 )
                 Text(
-                    text = "${pending.nightDate.monthValue}월 ${pending.nightDate.dayOfMonth}일 밤 3시간 이상 비사용 구간이 ${pending.rankedCandidates.size}개 감지되었어요. 실제 주무신 구간을 선택하면 정확한 점수로 스탬프를 찍어드릴게요.",
+                    text = if (pending.isSleepOnlyConfirm) {
+                        "${pending.nightDate.monthValue}월 ${pending.nightDate.dayOfMonth}일 밤 3시간 이상 비사용 구간이 ${pending.rankedCandidates.size}개 감지되어 자동 선택이 어려웠어요. 실제 주무신 구간을 선택해 주세요."
+                    } else {
+                        "${pending.nightDate.monthValue}월 ${pending.nightDate.dayOfMonth}일 밤 3시간 이상 비사용 구간이 ${pending.rankedCandidates.size}개 감지되었어요. 실제 주무신 구간을 선택하면 정확한 점수로 스탬프를 찍어드릴게요."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = mutedColor,
                     lineHeight = 19.sp
@@ -256,7 +261,7 @@ internal fun PreStampSleepSelectionDialog(
                                 choice = "SLEEP",
                                 startMs = picked.start,
                                 endMs = endMs,
-                                origin = "PRE_STAMP_SELECTED",
+                                origin = if (pending.isSleepOnlyConfirm) "AMBIGUOUS_SLEEP_SELECTED" else "PRE_STAMP_SELECTED",
                                 updatedAt = System.currentTimeMillis()
                             )
                         )
@@ -279,7 +284,7 @@ internal fun PreStampSleepSelectionDialog(
                         )
                     } else {
                         Text(
-                            text = "선택한 시간으로 스탬프 찍기",
+                            text = if (pending.isSleepOnlyConfirm) "선택한 수면 시간 저장" else "선택한 시간으로 스탬프 찍기",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -318,7 +323,7 @@ internal fun PreStampSleepSelectionDialog(
                                     choice = "NOT_SLEEP",
                                     startMs = null,
                                     endMs = null,
-                                    origin = "PRE_STAMP_NO_SLEEP",
+                                    origin = if (pending.isSleepOnlyConfirm) "AMBIGUOUS_SLEEP_NO_SLEEP" else "PRE_STAMP_NO_SLEEP",
                                     updatedAt = System.currentTimeMillis()
                                 )
                             )
@@ -387,7 +392,7 @@ internal fun PreStampSleepSelectionDialog(
                                 choice = "SLEEP",
                                 startMs = startMs,
                                 endMs = endMs,
-                                origin = "PRE_STAMP_MANUAL",
+                                origin = if (pending.isSleepOnlyConfirm) "AMBIGUOUS_SLEEP_MANUAL" else "PRE_STAMP_MANUAL",
                                 updatedAt = System.currentTimeMillis()
                             )
                             SleepConfirmationPolicy.validate(conf, System.currentTimeMillis())
@@ -398,7 +403,10 @@ internal fun PreStampSleepSelectionDialog(
                         }
                     }
                 ) {
-                    Text("적용 후 스탬프", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (pending.isSleepOnlyConfirm) "저장" else "적용 후 스탬프",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             dismissButton = {
@@ -419,15 +427,20 @@ private fun formatCandidateRange(
 ): String {
     val startZdt = Instant.ofEpochMilli(startMs).atZone(zone)
     val endZdt = Instant.ofEpochMilli(endMs).atZone(zone)
-    val startDayLabel = when (startZdt.toLocalDate()) {
-        nightDate -> "어제"
-        wakeDate -> "오늘"
-        else -> "${startZdt.monthValue}/${startZdt.dayOfMonth}"
+    val today = LocalDate.now(zone)
+    val useRelative = wakeDate == today
+    val startDate = startZdt.toLocalDate()
+    val endDate = endZdt.toLocalDate()
+    val startDayLabel = when {
+        useRelative && startDate == nightDate -> "어제"
+        useRelative && startDate == wakeDate -> "오늘"
+        else -> "${startDate.monthValue}/${startDate.dayOfMonth}"
     }
-    val endDayLabel = when (endZdt.toLocalDate()) {
-        wakeDate -> if (startZdt.toLocalDate() == wakeDate) "" else "오늘 "
-        nightDate -> "어제 "
-        else -> "${endZdt.monthValue}/${endZdt.dayOfMonth} "
+    val endDayLabel = when {
+        endDate == startDate -> ""
+        useRelative && endDate == wakeDate -> "오늘 "
+        useRelative && endDate == nightDate -> "어제 "
+        else -> "${endDate.monthValue}/${endDate.dayOfMonth} "
     }
     val startStr = "%02d:%02d".format(startZdt.hour, startZdt.minute)
     val endStr = "%02d:%02d".format(endZdt.hour, endZdt.minute)

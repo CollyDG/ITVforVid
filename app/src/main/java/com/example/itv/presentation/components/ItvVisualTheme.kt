@@ -20,9 +20,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.example.itv.domain.customization.CalendarPaperTheme
+import com.example.itv.infrastructure.customization.AppCustomizationStore
 import com.example.itv.infrastructure.theme.UserThemeStore
 
 val LocalDarkTheme = compositionLocalOf { false }
+val LocalCalendarPaperTheme = compositionLocalOf { CalendarPaperTheme.DEFAULT }
 
 val ItvGreenLight = Color(0xFF237A4B)
 val ItvGreenDark = Color(0xFF5ED38C)
@@ -42,65 +45,84 @@ val ItvInsetDark = Color(0xFF141C17)
 val ItvGreen: Color
     @Composable
     @ReadOnlyComposable
-    get() = if (LocalDarkTheme.current) ItvGreenDark else ItvGreenLight
+    get() {
+        val theme = LocalCalendarPaperTheme.current
+        return Color(if (LocalDarkTheme.current) theme.darkPrimaryArgb else theme.lightPrimaryArgb)
+    }
 
 val ItvMint: Color
     @Composable
     @ReadOnlyComposable
-    get() = if (LocalDarkTheme.current) ItvMintDark else ItvMintLight
+    get() {
+        val theme = LocalCalendarPaperTheme.current
+        return Color(if (LocalDarkTheme.current) theme.darkMintArgb else theme.lightMintArgb)
+    }
 
 val ItvLine: Color
     @Composable
     @ReadOnlyComposable
-    get() = if (LocalDarkTheme.current) ItvLineDark else ItvLineLight
+    get() {
+        val theme = LocalCalendarPaperTheme.current
+        return Color(if (LocalDarkTheme.current) theme.darkLineArgb else theme.lightLineArgb)
+    }
 
 val ItvCardSurface: Color
     @Composable
     @ReadOnlyComposable
-    get() = if (LocalDarkTheme.current) ItvCardDark else ItvCardLight
+    get() {
+        val theme = LocalCalendarPaperTheme.current
+        return Color(if (LocalDarkTheme.current) theme.darkCardArgb else theme.lightCardArgb)
+    }
 
 val ItvInsetSurface: Color
     @Composable
     @ReadOnlyComposable
-    get() = if (LocalDarkTheme.current) ItvInsetDark else ItvInsetLight
+    get() {
+        val theme = LocalCalendarPaperTheme.current
+        return Color(if (LocalDarkTheme.current) theme.darkInsetArgb else theme.lightInsetArgb)
+    }
 
-private val LightColorScheme = lightColorScheme(
-    primary = ItvGreenLight,
-    onPrimary = Color.White,
-    secondary = Color(0xFF4B6D54),
-    onSecondary = Color.White,
-    background = Color(0xFFEAE4DA),
-    onBackground = Color(0xFF241E19),
-    surface = ItvCardLight,
-    onSurface = Color(0xFF241E19),
-    surfaceVariant = ItvMintLight,
-    onSurfaceVariant = Color(0xFF61564B),
-    outline = ItvLineLight,
-    outlineVariant = Color(0xFFDED6C8),
-    primaryContainer = Color(0xFFDCF0E2),
-    onPrimaryContainer = Color(0xFF134025)
-)
-
-private val DarkColorScheme = darkColorScheme(
-    primary = ItvGreenDark,
-    onPrimary = Color(0xFF0A1F12),
-    secondary = Color(0xFF90B598),
-    onSecondary = Color(0xFF003816),
-    background = Color(0xFF0B0F0D),
-    onBackground = Color(0xFFE6EFE8),
-    surface = ItvCardDark,
-    onSurface = Color(0xFFE6EFE8),
-    surfaceVariant = ItvMintDark,
-    onSurfaceVariant = Color(0xFFB5C7BA),
-    outline = ItvLineDark,
-    outlineVariant = Color(0xFF314438),
-    primaryContainer = Color(0xFF1D472D),
-    onPrimaryContainer = Color(0xFFA8F7C0)
-)
+fun CalendarPaperTheme.toColorScheme(darkTheme: Boolean): ColorScheme =
+    if (darkTheme) {
+        darkColorScheme(
+            primary = Color(darkPrimaryArgb),
+            onPrimary = Color(0xFF0A1F12),
+            secondary = Color(darkSecondaryArgb),
+            onSecondary = Color(0xFF002410),
+            background = Color(darkBackgroundArgb),
+            onBackground = Color(0xFFE6EFE8),
+            surface = Color(darkCardArgb),
+            onSurface = Color(0xFFE6EFE8),
+            surfaceVariant = Color(darkMintArgb),
+            onSurfaceVariant = Color(0xFFB5C7BA),
+            outline = Color(darkLineArgb),
+            outlineVariant = Color(darkLineArgb).copy(alpha = 0.78f),
+            primaryContainer = Color(darkPrimaryContainerArgb),
+            onPrimaryContainer = Color(darkOnPrimaryContainerArgb)
+        )
+    } else {
+        lightColorScheme(
+            primary = Color(lightPrimaryArgb),
+            onPrimary = Color.White,
+            secondary = Color(lightSecondaryArgb),
+            onSecondary = Color.White,
+            background = Color(lightBackgroundArgb),
+            onBackground = Color(0xFF241E19),
+            surface = Color(lightCardArgb),
+            onSurface = Color(0xFF241E19),
+            surfaceVariant = Color(lightMintArgb),
+            onSurfaceVariant = Color(0xFF61564B),
+            outline = Color(lightLineArgb),
+            outlineVariant = Color(lightLineArgb).copy(alpha = 0.72f),
+            primaryContainer = Color(lightPrimaryContainerArgb),
+            onPrimaryContainer = Color(lightOnPrimaryContainerArgb)
+        )
+    }
 
 @Composable
 fun ItvVisualTheme(
     darkTheme: Boolean = UserThemeStore.rememberDarkMode(),
+    paperTheme: CalendarPaperTheme = AppCustomizationStore.rememberEffectiveCalendarTheme(),
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -116,9 +138,12 @@ fun ItvVisualTheme(
         }
     }
 
-    CompositionLocalProvider(LocalDarkTheme provides darkTheme) {
+    CompositionLocalProvider(
+        LocalDarkTheme provides darkTheme,
+        LocalCalendarPaperTheme provides paperTheme
+    ) {
         MaterialTheme(
-            colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
+            colorScheme = paperTheme.toColorScheme(darkTheme),
             typography = MaterialTheme.typography,
             content = content
         )

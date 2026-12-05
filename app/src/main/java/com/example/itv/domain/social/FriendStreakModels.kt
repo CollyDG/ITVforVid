@@ -20,7 +20,9 @@ internal data class PublicFriendProfile(
     val bestStreak: Int = 0,
     val lastPositiveDate: LocalDate? = null,
     val lastStampTier: DailyHealthTier? = null,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val equippedTitleLevel: Int? = null,
+    val equippedFrameId: String? = null
 )
 
 internal enum class FriendRequestStatus {
@@ -232,14 +234,18 @@ internal object FriendStreakPolicy {
         currentStreak: Int,
         bestStreak: Int,
         lastPositiveDate: LocalDate?,
-        lastStampTier: DailyHealthTier?
+        lastStampTier: DailyHealthTier?,
+        equippedTitleLevel: Int? = existing.equippedTitleLevel,
+        equippedFrameId: String? = existing.equippedFrameId
     ): Boolean = existing.displayName == displayName &&
         existing.characterId == characterId &&
         existing.level == level &&
         existing.currentStreak == currentStreak &&
         existing.bestStreak == bestStreak &&
         existing.lastPositiveDate == lastPositiveDate &&
-        existing.lastStampTier == lastStampTier
+        existing.lastStampTier == lastStampTier &&
+        existing.equippedTitleLevel == equippedTitleLevel &&
+        existing.equippedFrameId == equippedFrameId
 
     /**
      * 확정된 최근 스탬프 맵에서 가장 최신 날짜의 스탬프 등급(해맑음/웃음/슬픔/화남/아픔)을 반환합니다.

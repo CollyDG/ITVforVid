@@ -448,7 +448,7 @@ class JevTestViewModel(app: Application): AndroidViewModel(app) {
 
     fun evaluateContextBubble(context: JevContext, summaryTag: String, settings: JevSettings) = action {
         val effThreshold = JevCandidatePolicy.effectiveThreshold(settings, context)
-        val (trial, probability) = repository.evaluate(context, settings, "MANUAL", "CONTEXT_BUBBLE_TEST")
+        val (trial, probability) = repository.evaluateScene(context, settings, "CONTEXT_BUBBLE_TEST")
         contextBubbleResult.value = ContextBubbleEvalResult(
             id = trial.id,
             summaryTag = summaryTag,
@@ -487,7 +487,7 @@ class JevTestViewModel(app: Application): AndroidViewModel(app) {
                     simProgress.value = "${index + 1}/${requests.size} 측정 중 · $tag"
                     val pureCtx = req.toPureJevContext()
                     val reason = "${reasonPrefix}_${req.category.appCategory}_${req.rawMinutes}M"
-                    val (trial, probability) = repository.evaluate(pureCtx, settings, "MANUAL", reason)
+                    val (trial, probability) = repository.evaluateScene(pureCtx, settings, reason)
                     val result = CategorySimResult(
                         id = trial.id,
                         request = req,

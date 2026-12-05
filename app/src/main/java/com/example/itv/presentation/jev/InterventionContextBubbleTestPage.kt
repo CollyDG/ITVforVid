@@ -363,7 +363,8 @@ internal fun InterventionContextBubbleTestPage(
     vm: JevTestViewModel,
     savedSettings: JevSettings,
     busy: Boolean,
-    onConnection: () -> Unit
+    onConnection: () -> Unit,
+    isFilmingTab: Boolean = false
 ) {
     val context = LocalContext.current
     val tracker = remember { LightAndBrightnessTracker.getInstance(context) }
@@ -590,7 +591,19 @@ internal fun InterventionContextBubbleTestPage(
     }
 
     // -------------------------------------------------------------------------
-    FilmLaunchControls(vm, s, built, selectedIntensity, selectedTone, busy, onConnection,
+    if (isFilmingTab) {
+        FilmScenePresets { scene ->
+            val minutes = scene.minutes
+            applyPreset(
+                shorts = minutes.youtubeShorts, reels = minutes.instaReels, feed = minutes.feedSns,
+                game = minutes.game, longform = minutes.youtubeLongform, web = minutes.webGeneral,
+                doc = minutes.docMessenger, lux = scene.lux.toFloat(), brightness = scene.brightness,
+                offsetMin = scene.bedtimeOffset, avgOn = scene.average > 0, avgMin = scene.average.takeIf { it > 0 } ?: 15,
+                spm = scene.swipesPerMinute, swipes = scene.swipes, chain = scene.longformChain, returns = scene.reentries
+            )
+        }
+    }
+    FilmLaunchControls(vm, s, built, selectedIntensity.takeUnless { isFilmingTab }, selectedTone, busy, onConnection,
         base = filmBase, setBase = { filmBase = it }, lastPreset = lastFilm, applyScene = { preset ->
             applyPreset(shorts = preset.shortsMinutes, reels = preset.reelsMinutes,
                 lux = preset.lux.toFloat(), brightness = preset.brightness, offsetMin = preset.bedtimeOffset,
@@ -647,7 +660,7 @@ internal fun InterventionContextBubbleTestPage(
     // -------------------------------------------------------------------------
     // 1. 상단 통합 대시보드: 실시간 말풍선 미리보기 + 기준 확률 + 바로 실행
     // -------------------------------------------------------------------------
-    Surface(
+    if (!isFilmingTab) Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -1229,7 +1242,7 @@ internal fun InterventionContextBubbleTestPage(
 
             CompactCheckGroup("추출된 개입 사유 우선순위 (자세 제외)") {
                 resolvedReasons.forEachIndexed { idx, reason ->
-                    val shownInBubble = when (selectedIntensity) {
+                    val shownInBubble = !isFilmingTab && when (selectedIntensity) {
                         CharacterIntensity.GENTLE -> idx == 0
                         CharacterIntensity.NORMAL, CharacterIntensity.STRONG -> idx < 2
                     }

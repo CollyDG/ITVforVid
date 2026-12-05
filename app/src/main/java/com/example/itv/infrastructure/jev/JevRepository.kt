@@ -113,8 +113,15 @@ class JevRepository private constructor(context: Context) {
         val result=call("GET","/api/status")
         "서버 연결됨 · Jev "+if(result.optBoolean("jev_enabled"))"허용 · 모델 "+result.optString("model") else "서버에서 중단됨"
     }
-    suspend fun evaluate(c: JevContext,settings: JevSettings,source: String,reason: String,
-                         requestId: String=UUID.randomUUID().toString()): JevAnswer = requestMutex.withLock {
+    suspend fun evaluateScene(c: JevContext, settings: JevSettings, reason: String): JevAnswer =
+        evaluateRequest(c, settings, "MANUAL", reason, UUID.randomUUID().toString(), syntheticScene = true)
+
+    suspend fun evaluate(c: JevContext, settings: JevSettings, source: String, reason: String,
+                         requestId: String = UUID.randomUUID().toString()): JevAnswer =
+        evaluateRequest(c, settings, source, reason, requestId, syntheticScene = false)
+
+    private suspend fun evaluateRequest(c: JevContext, settings: JevSettings, source: String, reason: String,
+                                        requestId: String, syntheticScene: Boolean): JevAnswer = requestMutex.withLock {
         withContext(Dispatchers.IO) {
             requireConsent();settings.validated()
             check(source in setOf("LIVE","MANUAL"))
@@ -126,7 +133,11 @@ class JevRepository private constructor(context: Context) {
                 throw RelayFailure("DAILY_LIMIT_REACHED")
             }
             val settingsJson = settings.json().put("effectiveProbabilityThreshold", JevCandidatePolicy.effectiveThreshold(settings, c))
-            val payload=c.json().put("protocol_version",2).put("id",requestId).put("tester_id",settings.testerId)
+            val sampled = if (syntheticScene) {
+                // Sample after acquiring the request lock. Keep the scene's simulated bedtime and usage.
+                c.captureForRelay(URL("$BASE/health"))
+            } else c
+            val payload=sampled.json().put("protocol_version",2).put("id",requestId).put("tester_id",settings.testerId)
                 .put("source",source).put("trigger_reason",reason).put("settings",settingsJson)
                 .put("app_version",BuildConfig.VERSION_NAME)
             val trial=JevTrial(requestId,settings.testerId,source,payload.toString(),System.currentTimeMillis())

@@ -45,6 +45,8 @@ internal fun SleepConfirmationPanel(date:LocalDate, zone:ZoneId, candidates:List
                 }
                 com.example.itv.infrastructure.storage.CalendarHealthLoader.clearCache()
                 invalidateSleepTabMemoryCache()
+                com.example.itv.infrastructure.sleep.AmbiguousSleepNotificationCoordinator
+                    .markResolvedAndCancelTray(context, date.toString())
                 selecting=false; editing=false; onSaved()
             }
         } }
@@ -68,6 +70,8 @@ internal fun SleepConfirmationPanel(date:LocalDate, zone:ZoneId, candidates:List
                         }
                         com.example.itv.infrastructure.storage.CalendarHealthLoader.clearCache()
                         invalidateSleepTabMemoryCache()
+                        com.example.itv.infrastructure.sleep.AmbiguousSleepNotificationCoordinator
+                            .markResolvedAndCancelTray(context, date.toString())
                         onSaved()
                     }
                 }}, border = btnBorder, colors = btnColors) { Text("수면 없음") }
@@ -78,20 +82,25 @@ internal fun SleepConfirmationPanel(date:LocalDate, zone:ZoneId, candidates:List
                     inputError=null; editing=true
                 }, border = btnBorder, colors = btnColors) { Text("직접 입력") }
             }
-            if(selecting) Dialog(onDismissRequest={if(!state.loading) selecting=false}) {
-                Surface(shape=MaterialTheme.shapes.large,color=RecordContentGreen, contentColor = if (isDark) Color(0xFFE2EBE4) else Color(0xFF243025)) {
-                    Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState()),
-                        horizontalAlignment=Alignment.CenterHorizontally,
-                        verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Text("${date.monthValue}월 ${date.dayOfMonth}일 · 수면 시간 선택",
-                            style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-                        val current=candidates.firstOrNull {it.start==v?.startMs && it.end==v?.endMs} ?: candidates.firstOrNull()
-                        if(current!=null) SleepClock(current,zone,candidates.filter {it!=current},showHeading=false,
-                            onPick={picked -> if(!state.loading) submit(picked.start,picked.end!!,"CANDIDATE_SELECTED")})
+            if(selecting) {
+                com.example.itv.presentation.components.PauseSeasonalMotionWhileActive()
+                Dialog(onDismissRequest={if(!state.loading) selecting=false}) {
+                    Surface(shape=MaterialTheme.shapes.large,color=RecordContentGreen, contentColor = if (isDark) Color(0xFFE2EBE4) else Color(0xFF243025)) {
+                        Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState()),
+                            horizontalAlignment=Alignment.CenterHorizontally,
+                            verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Text("${date.monthValue}월 ${date.dayOfMonth}일 · 수면 시간 선택",
+                                style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                            val current=candidates.firstOrNull {it.start==v?.startMs && it.end==v?.endMs} ?: candidates.firstOrNull()
+                            if(current!=null) SleepClock(current,zone,candidates.filter {it!=current},showHeading=false,
+                                onPick={picked -> if(!state.loading) submit(picked.start,picked.end!!,"CANDIDATE_SELECTED")})
+                        }
                     }
                 }
             }
-            if(editing) AlertDialog(onDismissRequest={if(!state.loading) editing=false},
+            if(editing) {
+                com.example.itv.presentation.components.PauseSeasonalMotionWhileActive()
+                AlertDialog(onDismissRequest={if(!state.loading) editing=false},
                 containerColor=RecordContentGreen,
                 titleContentColor=if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332),
                 textContentColor=if (isDark) Color(0xFFE2EBE4) else Color(0xFF243025),
@@ -113,6 +122,7 @@ internal fun SleepConfirmationPanel(date:LocalDate, zone:ZoneId, candidates:List
                     submit(a,b,"MANUAL")
                 } catch(e:Exception) {inputError=e.message ?: "날짜와 시간을 확인해 주세요."}}) {Text("저장")}},
                 dismissButton={TextButton(enabled=!state.loading,onClick={editing=false}) {Text("취소")}})
+            }
         }
     }
 }
