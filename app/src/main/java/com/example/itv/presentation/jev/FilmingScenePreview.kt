@@ -46,35 +46,50 @@ private suspend fun openFilmingComments(
     val reels = target == FilmTarget.REELS
     val viewers = if (reels) listOf("clips_viewer_view_pager", "clips_video_container", "clips_viewer_content_layout")
         else listOf("reel_recycler", "reel_watch_fragment_root", "shorts_container")
-    val sheets = if (reels) listOf("layout_comment_thread_parent", "layout_comment_thread_edittext", "comments_list")
+    val sheets = if (reels) listOf(
+        "comment_overswipe_dismiss_container", "comment_composer_parent_updated", "layout_comment_thread_edittext_multiline",
+        "layout_comment_thread_parent", "layout_comment_thread_edittext", "comments_list"
+    )
         else listOf("comments_header_layout", "comments_section_header")
-    val buttons = if (reels) listOf("clips_ufi_comments_button") else listOf("shorts_comment", "comment_button")
+    val buttons = if (reels) listOf("comment_button", "clips_ufi_comments_button") else listOf("shorts_comment", "comment_button")
     var clicked = false
     return withTimeoutOrNull(6_000) {
         while (onTarget()) {
             val root = service.rootInActiveWindow
+            var action: AccessibilityNodeInfo? = null
             try {
                 if (root?.packageName == target.pkg) {
-                    fun match(ids: List<String>, accept: (AccessibilityNodeInfo) -> Boolean = { true }) = ids.any { id ->
-                        val nodes = root.findAccessibilityNodeInfosByViewId("${target.pkg}:id/$id")
-                        try { nodes.any { it.isVisibleToUser && accept(it) } }
-                        finally { nodes.forEach { it.recycle() } }
-                    }
-                    if (match(sheets)) return@withTimeoutOrNull true
-                    if (!clicked && match(viewers)) {
-                        clicked = match(buttons) { button ->
-                            if (button.isClickable) button.isEnabled && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                            else {
-                                // Some releases put the ID on the icon and the action on its wrapper.
-                                val parent = button.parent ?: return@match false
-                                try { parent.isVisibleToUser && parent.isEnabled && parent.isClickable &&
-                                    parent.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
-                                finally { parent.recycle() }
+                    var viewerVisible = false
+                    var sheetVisible = false
+                    var visited = 0
+                    // Traverse reported nodes as well as native Views. Virtual controls may expose
+                    // a resource ID in the tree without participating in Android's indexed ID lookup.
+                    fun inspect(node: AccessibilityNodeInfo, depth: Int) {
+                        if (sheetVisible || visited >= 800 || depth > 45) return
+                        visited++
+                        val id = node.viewIdResourceName?.substringAfterLast('/')
+                        if (node.isVisibleToUser && node.packageName == target.pkg) {
+                            if (id in sheets) { sheetVisible = true; return }
+                            if (id in viewers) viewerVisible = true
+                            if (!clicked && action == null && id in buttons && node.isEnabled) {
+                                val candidate = if (node.isClickable) AccessibilityNodeInfo.obtain(node) else node.parent
+                                if (candidate != null) {
+                                    if (candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable) action = candidate
+                                    else candidate.recycle()
+                                }
                             }
                         }
+                        for (index in 0 until node.childCount) {
+                            if (sheetVisible || visited >= 800) break
+                            val child = node.getChild(index) ?: continue
+                            try { inspect(child, depth + 1) } finally { child.recycle() }
+                        }
                     }
+                    inspect(root, 0)
+                    if (sheetVisible) return@withTimeoutOrNull true
+                    if (viewerVisible && !clicked) clicked = action?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
                 }
-            } finally { root?.recycle() }
+            } finally { action?.recycle(); root?.recycle() }
             delay(250)
         }
         false
