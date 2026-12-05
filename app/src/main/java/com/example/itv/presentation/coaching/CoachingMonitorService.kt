@@ -1271,6 +1271,10 @@ class CoachingMonitorService : Service() {
         } else {
             missionScreenOn()
         }
+        showPendingMissionCompletion()
+    }
+
+    private fun showPendingMissionCompletion() {
         if (!missionController.state.pending || !unlocked() || completionView != null) return
         if (!missionController.state.rewardEligible) {
             missionController.completionDisplayed()
@@ -1280,30 +1284,25 @@ class CoachingMonitorService : Service() {
         }
         if (!com.example.itv.composition.CoachingAccess.ready(this)) return
         if (missionController.state.id == null) return
-        if (isNotificationOnlyActive() || !Settings.canDrawOverlays(this)) {
-            val isStrongMission = missionController.state.isStrong
-            val grant = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(this, isStrongMission)
-            missionController.completionDisplayed()
+        val showCharacter = !isNotificationOnlyActive() && Settings.canDrawOverlays(this) &&
+            WritingGuard.blockReason()?.contains("작성 중") != true
+        val isStrongMission = missionController.state.isStrong || currentRecommendation?.isFacedownRequired == true
+        val grant = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(this, isStrongMission)
+        missionController.completionDisplayed()
+        postMissionCompleteNotification(grant)
+        if (!showCharacter) {
             currentRecommendation = null
             activeMissionIntensity = null
-            postMissionCompleteNotification(grant)
             return
         }
-        val reason = WritingGuard.blockReason()
-        if (reason != null && reason.contains("작성 중")) return
         val (box, params) = overlayFactory.completion(currentRecommendation, ::dismissCompletion)
+        overlayFactory.setCompletionReward(box, grant)
+        completionView = box
         try {
-            wm.addView(box, params); completionView = box
-            // 오버레이 모드에서도 알림 전용 모드와 동일하게 완료 표시 시점에 보상을 즉시 확정하여
-            // 탭 전에 오버레이가 닫히더라도 EXP·포인트가 유실되지 않도록 합니다.
-            val isStrongMission = missionController.state.isStrong ||
-                currentRecommendation?.isFacedownRequired == true
-            val grant = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(this, isStrongMission)
-            overlayFactory.setCompletionReward(box, grant)
-            missionController.completionDisplayed()
+            wm.addView(box, params)
             overlayFactory.attachControls(box)
         } catch (_: Exception) {
-            // Keep pending to retry when permission/window state permits it.
+            dismissCompletion()
         }
     }
     private fun dismissCompletion() {
@@ -3028,7 +3027,12 @@ class CoachingMonitorService : Service() {
         return START_NOT_STICKY
     }
 
-    internal fun hasFilmingMission() = missionController.state.id != null
+    internal fun keepFilmingMissionActive(targetPackage: String): Boolean {
+        // Filming does not run the live monitoring tick that retries pending completions.
+        showPendingMissionCompletion()
+        return missionController.state.id != null ||
+            (completionView != null && JevObservationHub.foregroundPackage == targetPackage)
+    }
 
     internal fun showFilmingOffer(input: FilmingInput, intensity: CharacterIntensity): String? {
         if (isInActivePhoneOrVoipCall()) return "실제 통화 중"

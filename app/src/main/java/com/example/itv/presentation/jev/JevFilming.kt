@@ -200,7 +200,7 @@ internal object JevFilming {
                 // A take can also end via Home/another app, without returning to the editor.
                 if (finished && active === input) {
                     delay(4000)
-                    while (onTarget() || service.hasFilmingMission()) delay(1000)
+                    while (service.keepFilmingMissionActive(input.foreground) || onTarget()) delay(1000)
                     if (active === input) finish(service)
                 }
             }
