@@ -30,7 +30,7 @@ internal data class FilmPreset(
 }
 
 internal val filmingPresets: List<FilmPreset> = buildList {
-    val afterDinner = FilmPreset("설거지 전 소파에서 릴스", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,
+    val afterDinner = FilmPreset("저녁 먹고 소파에서 릴스를 넘기다 보니 27분", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,
         FilmTarget.REELS, LocalTime.of(20, 45), watchMinutes = 27, averageMinutes = 12, returns = 0,
         swipesPerMinute = 8, totalSwipes = 45, lux = 100, brightness = 135)
     val lateNight = FilmPreset("내일 수업인데 침대에서 하나만 더", FilmPresetGroup.STRONG, CharacterIntensity.STRONG,
@@ -63,6 +63,6 @@ internal val filmingPresets: List<FilmPreset> = buildList {
     add(FilmPreset("점심 약속에서 친구가 보낸 쇼츠만 확인", FilmPresetGroup.NONE, CharacterIntensity.GENTLE,
         FilmTarget.SHORTS, LocalTime.of(13, 5), watchMinutes = 3, averageMinutes = 12, returns = 0,
         swipesPerMinute = 2, totalSwipes = 4, lux = 350, brightness = 160))
-    add(afterDinner.copy(title = "같은 저녁 릴스에 레시피 댓글 작성", group = FilmPresetGroup.NONE, writing = true))
+    add(afterDinner.copy(title = "같은 릴스를 보다가 댓글을 쓰는 중", group = FilmPresetGroup.NONE, writing = true))
     add(weekend.copy(title = "주말에 릴스를 보던 중 걸려 온 전화 받기", group = FilmPresetGroup.NONE, calling = true))
 }
