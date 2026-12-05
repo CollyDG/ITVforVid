@@ -162,6 +162,17 @@ internal object JevFilming {
                 status.value = "${input.target.label} · $text"
                 Toast.makeText(service, status.value, Toast.LENGTH_LONG).show()
             }
+            launch {
+                try {
+                    showFilmingScenePreview(input, service, ::onTarget)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: RuntimeException) {
+                    if (onTarget()) Toast.makeText(service,
+                        if (input.calling) "시연용 통화창을 표시할 수 없어요." else "영상의 댓글 버튼을 눌러 주세요.",
+                        Toast.LENGTH_LONG).show()
+                }
+            }
             try {
                 val started = SystemClock.elapsedRealtime()
                 val answer = repository.evaluateScene(input.context, settings, "FILM_${input.target.name}")
