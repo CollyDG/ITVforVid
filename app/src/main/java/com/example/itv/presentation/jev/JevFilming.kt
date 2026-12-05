@@ -27,9 +27,19 @@ internal enum class FilmTarget(val label: String, val pkg: String, val url: Stri
     REELS("Instagram 릴스", JevSettings.INSTAGRAM, "https://www.instagram.com/reels/");
 
     fun link(context: Context): Intent? {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
         val pm = context.packageManager
-        val handlers = pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        if (this == REELS) {
+            val reelsHome = Intent(Intent.ACTION_VIEW, Uri.parse("instagram://reels_home"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(pkg)
+            val native = pm.resolveActivity(reelsHome, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
+            if (native?.packageName == pkg) return reelsHome.setClassName(pkg, native.name)
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val handlers = pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).filterNot {
+            // Instagram can consume its HTTPS link but land on the home feed.
+            this == REELS && it.activityInfo.packageName == pkg
+        }
         val default = pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
         val chosen = handlers.firstOrNull { it.activityInfo.packageName == pkg }
             ?: handlers.firstOrNull { it.activityInfo.packageName == default }
