@@ -4,8 +4,11 @@ import com.example.itv.domain.coaching.CharacterIntensity
 import com.example.itv.domain.sleep.SleepWakeCyclePolicy
 import java.time.LocalTime
 
-internal enum class FilmPresetGroup(val label: String) {
-    GENTLE("약한 개입"), NORMAL("일반 개입"), STRONG("강한 개입"), NONE("미개입")
+internal enum class FilmPresetGroup(val label: String, val situation: String) {
+    GENTLE("약한 개입", "쉬는 시간·이동·취침 전"),
+    NORMAL("일반 개입", "이어 보기·재진입"),
+    STRONG("강한 개입", "심야·장시간 시청"),
+    NONE("미개입", "짧은 시청·댓글·통화")
 }
 
 internal data class FilmPreset(

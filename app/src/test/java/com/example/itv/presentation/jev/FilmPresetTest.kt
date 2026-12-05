@@ -26,6 +26,15 @@ class FilmPresetTest {
             assertEquals(p.title, threshold, JevCandidatePolicy.effectiveThreshold(settings, take.context) * 100, .00001)
             assertEquals(if (p.writing || p.calling) null else p.intensity, FilmingSession().intensity(take, 1.0))
             assertNull(FilmingSession().intensity(take, 0.0))
+            val automatic = built.filmingInput(p.target, p.target.pkg, settings, p.writing, p.calling, CoachingTone.SOFT)
+            val session = FilmingSession()
+            val protected = p.writing || p.calling
+            if (!protected && automatic.gentle != null) {
+                assertEquals(p.title, CharacterIntensity.GENTLE, session.intensity(automatic, 0.0))
+                session.shown(CharacterIntensity.GENTLE)
+            }
+            assertNull(p.title, session.intensity(automatic, 0.0))
+            assertEquals(p.title, if (protected) null else CharacterIntensity.NORMAL, session.intensity(automatic, 1.0))
             assertEquals(p.watchMinutes * 60_000L, take.context.continuousMs)
             assertEquals(p.swipesPerMinute.toDouble(), take.context.effectiveSpm1m!!, 0.0)
             assertEquals(p.totalSwipes, take.context.shortformSwipeCount)

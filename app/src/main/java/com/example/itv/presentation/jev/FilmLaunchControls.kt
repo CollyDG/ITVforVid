@@ -27,6 +27,7 @@ internal data class FilmNumber(val label: String, val value: Int, val range: Int
 @Composable
 internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, built: BuiltInterventionTestContext,
     intensity: CharacterIntensity?, tone: CoachingTone, busy: Boolean, onConnection: () -> Unit,
+    applyAutomaticScene: (FilmSceneValues) -> Unit,
     base: String, setBase: (String) -> Unit, lastPreset: FilmPreset?, applyScene: (FilmPreset) -> Unit, numbers: List<FilmNumber>) {
     val activity = LocalContext.current
     val token by vm.store.tokenConfigured.collectAsState()
@@ -38,13 +39,26 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
     var error by rememberSaveable { mutableStateOf("") }
     var editing by rememberSaveable { mutableStateOf(false) }
     val percent = base.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
+    val automatic = intensity == null
+    if (automatic) {
+        FilmScenePresets { values ->
+            applyAutomaticScene(values)
+            writing = false
+            calling = false
+            allow = true
+            error = ""
+        }
+    }
     TestSection("현재 입력으로 Jev 판단받기") {
-        if (intensity != null) OutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
-            Text(lastPreset?.let { "최근 적용 · ${it.group.label} · ${it.title}" } ?: "촬영 상황 선택 (12개)")
+        OutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(lastPreset?.let {
+                if (automatic) "최근 적용 · ${it.title}" else "최근 적용 · ${it.group.label} · ${it.title}"
+            } ?: "일상 촬영 상황 선택 (12개)")
         }
         lastPreset?.let {
             Text(it.description, style = MaterialTheme.typography.bodyLarge)
-            Text("${it.target.label} · ${built.simulatedLocalTime} · 강도 ${intensity?.title.orEmpty()}",
+            val strength = intensity?.let { level -> "강도 ${level.title}" } ?: "강도 자동 판정"
+            Text("${it.target.label} · ${built.simulatedLocalTime} · $strength",
                 style = MaterialTheme.typography.labelLarge)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -93,7 +107,7 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
         AlertDialog(onDismissRequest = { choosing = false }, title = { Text("촬영 상황 선택") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 for (group in FilmPresetGroup.entries) {
-                    Text(group.label, modifier = Modifier.padding(vertical = 8.dp),
+                    Text(if (automatic) group.situation else group.label, modifier = Modifier.padding(vertical = 8.dp),
                         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                     filmingPresets.filter { it.group == group }.forEach { preset ->
                         Column(Modifier.fillMaxWidth().clickable {
