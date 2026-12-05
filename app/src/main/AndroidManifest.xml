@@ -77,8 +77,6 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".video.VideoStudioActivity" android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".presentation.coaching.CoachingTestActivity" android:exported="false" />
         <activity android:name=".presentation.jev.JevTestActivity" android:exported="false" />
         <service

@@ -40,7 +40,7 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
     var editing by rememberSaveable { mutableStateOf(false) }
     val percent = base.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
     TestSection("현재 입력으로 Jev 판단받기") {
-        Text("아래에서 사용 시간·조도·취침·과몰입 수치를 조정하세요. 버튼을 누르면 선택한 화면이 열리고 Jev 응답 확률을 보정 기준과 비교합니다.")
+        Text("ITV는 시청 시간·재진입·스와이프로 시청 패턴을 살피고, 주변 밝기와 취침 시각을 개입 기준에 반영합니다. 쇼츠나 릴스를 열면 입력한 값으로 Jev 판단을 받아 휴식을 제안할지 결정합니다. 댓글 작성이나 통화 중에는 제안을 보류합니다.")
         OutlinedButton(onClick = { editing = true }) { Text("수치 직접 입력 · 환산 ${"%.1f".format(built.jevContext.continuousMs / 60000.0)}분") }
         OutlinedTextField(base, { base = it }, label = { Text("이번 실행의 기본 개입 기준 (%)") },
             isError = percent == null, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
