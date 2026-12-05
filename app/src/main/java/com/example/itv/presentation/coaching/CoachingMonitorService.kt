@@ -133,10 +133,12 @@ class CoachingMonitorService : Service() {
             delayMs: Long = 0L,
             customReasons: List<String>? = null,
             intensityOverride: CharacterIntensity? = null,
-            toneOverride: com.example.itv.domain.coaching.CoachingTone? = null
+            toneOverride: com.example.itv.domain.coaching.CoachingTone? = null,
+            filmingId: String? = null
         ) {
             val intent = Intent(context, CoachingMonitorService::class.java).apply {
                 action = ACTION_TRIGGER_TEST
+                if (filmingId != null) putExtra("filming_id", filmingId)
                 putExtra(EXTRA_FORCE_STRONG, forceStrong)
                 putExtra(EXTRA_DELAY_MS, delayMs)
                 if (!customReasons.isNullOrEmpty()) {
@@ -2976,7 +2978,10 @@ class CoachingMonitorService : Service() {
                     foregroundStarted = true
                 } catch (_: Exception) {}
             }
-            if (delayMs > 0) {
+            val filmingId = intent.getStringExtra("filming_id")
+            if (filmingId != null) {
+                com.example.itv.presentation.jev.JevFilming.run(this, jevUiScope, filmingId)
+            } else if (delayMs > 0) {
                 handler.postDelayed(
                     { triggerTestIntervention(forceStrong, customReasons, intensityOverride, toneOverride) },
                     delayMs
@@ -3010,25 +3015,35 @@ class CoachingMonitorService : Service() {
         return START_NOT_STICKY
     }
 
+    internal fun hasFilmingMission() = missionController.state.id != null
+
+    internal fun showFilmingOffer(reasons: List<String>, intensity: CharacterIntensity,
+        tone: com.example.itv.domain.coaching.CoachingTone): String? {
+        if (isInActivePhoneOrVoipCall()) return "실제 통화 중"
+        WritingGuard.blockReason()?.let { return it }
+        val shown = triggerTestIntervention(customReasons = reasons, intensityOverride = intensity, toneOverride = tone)
+        return if (shown) null else "개입 표시 권한 또는 창 상태 확인 필요"
+    }
+
     fun triggerTestIntervention(
         forceStrong: Boolean = false,
         customReasons: List<String>? = null,
         intensityOverride: CharacterIntensity? = null,
         toneOverride: com.example.itv.domain.coaching.CoachingTone? = null
-    ) {
+    ): Boolean {
         val notificationOnly = isNotificationOnlyActive()
         if (!notificationOnly && !Settings.canDrawOverlays(this)) {
             android.widget.Toast.makeText(this, "다른 앱 위에 표시(오버레이) 권한을 먼저 허용해 주세요.", android.widget.Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         if (notificationOnly && !com.example.itv.composition.CoachingAccess.notifications(this)) {
             android.widget.Toast.makeText(this, "알림 권한을 먼저 허용해 주세요.", android.widget.Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         val currentFg = JevObservationHub.foregroundPackage
         if (com.example.itv.infrastructure.observation.GeneralAppTracker.isFinancialPackage(currentFg)) {
             android.widget.Toast.makeText(this, "금융/뱅킹 앱 사용 중에는 개입이 발생하지 않습니다.", android.widget.Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         removeOverlay()
         clearNotificationOffer()
@@ -3079,7 +3094,7 @@ class CoachingMonitorService : Service() {
                 "상단 알림을 보냈어요! 알림을 눌러 휴식 선택지를 확인해 보세요.",
                 android.widget.Toast.LENGTH_SHORT
             ).show()
-            return
+            return true
         }
         val (root, params) = overlayFactory.offer(
             onChoice = ::onChoice,
@@ -3116,8 +3131,10 @@ class CoachingMonitorService : Service() {
                 }
                 tracker.startFacedownMonitoring()
             }
+            return true
         } catch (_: Exception) {
             removeOverlay()
+            return false
         }
     }
 

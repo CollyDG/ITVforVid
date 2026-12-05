@@ -109,6 +109,11 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 
 class JevTestActivity: ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        JevFilming.finish(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if(!JevFeature.available()) { finish();return }
@@ -197,7 +202,7 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
             Text("Jev 공동 테스트",Modifier.padding(horizontal=20.dp),style=MaterialTheme.typography.headlineSmall,
                 fontWeight=FontWeight.Bold,color=ItvGreen)
             PrimaryScrollableTabRow(selectedTabIndex=page,edgePadding=12.dp) {
-                listOf("연결","판단 설정","개입 기록","실시간 측정 테스트","확률 조정 표","카테고리 확률 테스트","개입 맥락·말풍선 테스트","도장·상자·편지·친구 미리보기").forEachIndexed { i,title ->
+                listOf("연결","시연 촬영","판단 설정","개입 기록","실시간 측정 테스트","확률 조정 표","카테고리 확률 테스트","개입 맥락·말풍선 테스트","도장·상자·편지·친구 미리보기").forEachIndexed { i,title ->
                     Tab(selected=page==i,onClick={page=i},text={Text(title)})
                 }
             }
@@ -210,12 +215,13 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                 holder.SaveableStateProvider(page) {
                     when(page) {
                         0 -> ConnectionPage(vm,s,busy)
-                        1 -> SettingsPage(vm,s,busy)
-                        2 -> InterventionHistoryPage()
-                        3 -> ObservationTestPage(vm,busy)
-                        4 -> ProbabilityAdjustmentTablePage()
-                        5 -> CategoryProbabilityTestPage(vm,s,busy)
-                        6 -> InterventionContextBubbleTestPage(vm,s,busy)
+                        1 -> InterventionContextBubbleTestPage(vm, s, busy, onFilmingConnection = { page = 0 })
+                        2 -> SettingsPage(vm,s,busy)
+                        3 -> InterventionHistoryPage()
+                        4 -> ObservationTestPage(vm,busy)
+                        5 -> ProbabilityAdjustmentTablePage()
+                        6 -> CategoryProbabilityTestPage(vm,s,busy)
+                        7 -> InterventionContextBubbleTestPage(vm,s,busy)
                         else -> CalendarRewardPreviewTestPage(
                             simulatedStreak = previewSimulatedStreak,
                             onChangeSimulatedStreak = { previewSimulatedStreak = it },
