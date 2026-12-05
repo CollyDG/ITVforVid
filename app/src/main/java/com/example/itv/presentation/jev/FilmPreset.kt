@@ -5,7 +5,7 @@ import com.example.itv.domain.sleep.SleepWakeCyclePolicy
 import java.time.LocalTime
 
 internal enum class FilmPresetGroup(val label: String, val situation: String) {
-    GENTLE("약한 개입", "쉬는 시간·이동·취침 전"),
+    GENTLE("약한 개입", "어두운 환경·취침 전"),
     NORMAL("일반 개입", "이어 보기·재진입"),
     STRONG("강한 개입", "심야·장시간 시청"),
     NONE("미개입", "짧은 시청·댓글·통화")
@@ -26,7 +26,8 @@ internal data class FilmPreset(
     val brightness: Int,
     val description: String,
     val writing: Boolean = false,
-    val calling: Boolean = false
+    val calling: Boolean = false,
+    val history: FilmingHistory = FilmingHistory()
 ) {
     val bedtimeOffset get() = SleepWakeCyclePolicy.circularMinuteDiff(clock.hour * 60 + clock.minute, 0)
     val shortsMinutes get() = if (target == FilmTarget.SHORTS) watchMinutes else 0
@@ -41,23 +42,25 @@ internal val filmingPresets: List<FilmPreset> = buildList {
     val lateNight = FilmPreset("내일 수업인데 침대에서 하나만 더", FilmPresetGroup.STRONG, CharacterIntensity.STRONG,
         FilmTarget.SHORTS, LocalTime.of(0, 45), watchMinutes = 40, averageMinutes = 12, returns = 0,
         swipesPerMinute = 13, totalSwipes = 95, lux = 2, brightness = 160,
-        description = "내일 아침 수업이 있어 자정에 자려고 불을 껐는데, 새벽 0시 45분에도 침대에서 쇼츠를 보고 있습니다. 40분째인 지금은 재미있는 장면을 찾느라 마지막 1분에만 13번을 넘겼습니다.")
+        description = "내일 아침 수업이 있어 불을 껐지만, 새벽 0시 45분에도 침대에서 40분째 쇼츠를 보고 있습니다. 처음에 취침 안내를 봤고, 그 뒤 휴식 제안에도 두 번 연속 ‘나중에’를 눌렀습니다.",
+        history = FilmingHistory(gentleShown = true, consecutiveLater = 2))
     val weekend = FilmPreset("주말 오후 소파에서 릴스를 계속 넘기기", FilmPresetGroup.STRONG, CharacterIntensity.STRONG,
         FilmTarget.REELS, LocalTime.of(16, 25), watchMinutes = 38, averageMinutes = 12, returns = 0,
         swipesPerMinute = 9, totalSwipes = 65, lux = 260, brightness = 170,
-        description = "주말 오후 소파에 누워 릴스를 켰습니다. 처음 보고 싶었던 영상은 벌써 끝났는데, 다음에 뭐가 나올지 궁금해 계속 넘기다 보니 38분이 지났습니다.")
-    add(FilmPreset("점심 먹고 남은 쉬는 시간에 쇼츠", FilmPresetGroup.GENTLE, CharacterIntensity.GENTLE,
-        FilmTarget.SHORTS, LocalTime.of(12, 50), watchMinutes = 18, averageMinutes = 10, returns = 0,
-        swipesPerMinute = 4, totalSwipes = 24, lux = 350, brightness = 160,
-        description = "점심을 먹고 다음 수업까지 시간이 남아 쇼츠를 켰습니다. 평소에는 10분쯤 보고 폰을 내려놓는데, 오늘은 빈 강의실에서 18분째 보고 있습니다."))
-    add(FilmPreset("집에 가는 버스에서 릴스 둘러보기", FilmPresetGroup.GENTLE, CharacterIntensity.GENTLE,
-        FilmTarget.REELS, LocalTime.of(18, 40), watchMinutes = 20, averageMinutes = 12, returns = 0,
-        swipesPerMinute = 5, totalSwipes = 28, lux = 120, brightness = 125,
-        description = "집에 가는 버스에서 자리에 앉아 릴스를 켰습니다. 마음에 드는 영상은 끝까지 보고 다음 영상으로 넘기다 보니, 내릴 정류장을 기다리는 동안 20분이 지났습니다."))
+        description = "주말 오후 소파에 누워 릴스를 켰습니다. 휴식 제안이 뜰 때마다 한 편만 더 보려고 두 번 연속 미뤘고, 어느새 38분이 지났습니다.",
+        history = FilmingHistory(consecutiveLater = 2))
+    add(FilmPreset("낮잠에서 깨 커튼을 열기 전 쇼츠 보기", FilmPresetGroup.GENTLE, CharacterIntensity.GENTLE,
+        FilmTarget.SHORTS, LocalTime.of(15, 10), watchMinutes = 18, averageMinutes = 10, returns = 0,
+        swipesPerMinute = 4, totalSwipes = 24, lux = 2, brightness = 160,
+        description = "주말 오후 낮잠에서 깨 암막 커튼을 닫아 둔 채 침대에서 쇼츠를 켰습니다. 휴대폰 화면은 낮에 쓰던 밝기 그대로이고, 누워서 영상을 넘긴 지 18분이 됐습니다."))
+    add(FilmPreset("밤에 불을 낮춘 고속버스에서 릴스 보기", FilmPresetGroup.GENTLE, CharacterIntensity.GENTLE,
+        FilmTarget.REELS, LocalTime.of(21, 40), watchMinutes = 20, averageMinutes = 12, returns = 0,
+        swipesPerMinute = 5, totalSwipes = 28, lux = 4, brightness = 55,
+        description = "밤에 집으로 가는 고속버스에서 실내등이 꺼지자 옆자리에 빛이 가지 않게 화면 밝기를 낮췄습니다. 어두운 좌석에서 내릴 때까지 릴스를 넘기다 보니 20분이 지났습니다."))
     add(FilmPreset("잠들기 전 알람을 맞추고 쇼츠 보기", FilmPresetGroup.GENTLE, CharacterIntensity.GENTLE,
         FilmTarget.SHORTS, LocalTime.of(23, 35), watchMinutes = 16, averageMinutes = 12, returns = 0,
-        swipesPerMinute = 4, totalSwipes = 20, lux = 3, brightness = 95,
-        description = "침대에서 내일 아침 알람을 맞추고 불을 끈 뒤, 잠깐 쇼츠를 켰습니다. 16분째 영상을 보고 있는 지금은 밤 11시 35분으로, 평소 잘 시간까지 25분 남았습니다."))
+        swipesPerMinute = 4, totalSwipes = 20, lux = 45, brightness = 95,
+        description = "침대 옆 조명을 켜 둔 채 내일 아침 알람을 맞추고 잠깐 쇼츠를 켰습니다. 16분째 영상을 보고 있는 지금은 밤 11시 35분으로, 평소 잘 시간까지 25분 남았습니다."))
     add(afterDinner)
     add(FilmPreset("도서관 휴식 중 과제 알림을 잠깐 확인하고 다시 쇼츠", FilmPresetGroup.NORMAL, CharacterIntensity.NORMAL,
         FilmTarget.SHORTS, LocalTime.of(15, 30), watchMinutes = 24, averageMinutes = 10, returns = 2,
@@ -71,7 +74,8 @@ internal val filmingPresets: List<FilmPreset> = buildList {
     add(FilmPreset("저녁에 친구와 채팅하며 릴스 주고받기", FilmPresetGroup.STRONG, CharacterIntensity.STRONG,
         FilmTarget.REELS, LocalTime.of(21, 40), watchMinutes = 32, averageMinutes = 10, returns = 2,
         swipesPerMinute = 9, totalSwipes = 55, lux = 100, brightness = 130,
-        description = "저녁에 친구가 보낸 릴스를 보다가 메시지가 올 때마다 답장하고 다시 돌아왔습니다. 대화가 끝난 뒤에도 추천 영상을 계속 보고 있어서, 릴스를 본 시간은 모두 32분입니다."))
+        description = "저녁에 친구가 보낸 릴스를 보며 메시지에 답하러 두 번 다녀왔습니다. 대화가 끝난 뒤에도 휴식 제안을 두 번 연속 미루고 영상을 넘겨서, 릴스를 본 시간은 모두 32분입니다.",
+        history = FilmingHistory(consecutiveLater = 2)))
     add(weekend)
     add(FilmPreset("점심 약속에서 친구가 보낸 쇼츠만 확인", FilmPresetGroup.NONE, CharacterIntensity.GENTLE,
         FilmTarget.SHORTS, LocalTime.of(13, 5), watchMinutes = 3, averageMinutes = 12, returns = 0,

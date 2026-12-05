@@ -47,9 +47,14 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
         }
         lastPreset?.let {
             Text(it.description, style = MaterialTheme.typography.bodyLarge)
-            val strength = intensity?.let { level -> "강도 ${level.title}" } ?: "강도 자동 판정"
+            val strength = intensity?.let { level -> "강도 ${level.title}" } ?: "${it.group.label} 예상 · 강도 자동 판정"
             Text("${it.target.label} · ${built.simulatedLocalTime} · $strength",
                 style = MaterialTheme.typography.labelLarge)
+            if (automatic) {
+                val priorNotice = if (it.history.gentleShown) "받음" else "없음"
+                Text("가정한 이력 · 사전 안내 $priorNotice · 휴식 제안 연속 미루기 ${it.history.consecutiveLater}회",
+                    style = MaterialTheme.typography.bodySmall)
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilmTarget.entries.forEach { target ->
@@ -74,7 +79,7 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
                             else -> {
                                 val runSettings = settings.copy(probabilityThreshold = percent!! / 100, actualIntervention = allow)
                                 val input = built.filmingInput(target, link.component!!.packageName, runSettings, writing, calling, tone, previewIntensity = intensity)
-                                JevFilming.open(activity, link, input)
+                                JevFilming.open(activity, link, input, history = lastPreset?.history.takeIf { automatic })
                             }
                         }
                     }) { Text(target.label) }
@@ -97,7 +102,7 @@ internal fun FilmLaunchControls(vm: JevTestViewModel, settings: JevSettings, bui
         AlertDialog(onDismissRequest = { choosing = false }, title = { Text("촬영 상황 선택") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 for (group in FilmPresetGroup.entries) {
-                    Text(if (automatic) group.situation else group.label, modifier = Modifier.padding(vertical = 8.dp),
+                    Text(if (automatic) "${group.label} 예상 · ${group.situation}" else group.label, modifier = Modifier.padding(vertical = 8.dp),
                         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                     filmingPresets.filter { it.group == group }.forEach { preset ->
                         Column(Modifier.fillMaxWidth().clickable {

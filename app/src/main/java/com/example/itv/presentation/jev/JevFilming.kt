@@ -87,9 +87,15 @@ internal fun BuiltInterventionTestContext.filmingInput(
     return FilmingInput(target, foreground, frozen, settings, writing, calling, reasons, gentle, tone, previewIntensity)
 }
 
-internal class FilmingSession {
+internal data class FilmingHistory(val gentleShown: Boolean = false, val consecutiveLater: Int = 0)
+
+internal class FilmingSession(history: FilmingHistory = FilmingHistory()) {
     val escalation = CharacterEscalationTracker()
-    private var gentleShown = false
+    private var gentleShown = history.gentleShown
+
+    init {
+        repeat(history.consecutiveLater) { escalation.recordResistance() }
+    }
 
     fun intensity(input: FilmingInput, probability: Double): CharacterIntensity? = when {
         input.holdReason() != null -> null
@@ -115,17 +121,20 @@ internal class FilmingSession {
 internal object JevFilming {
     val status = MutableStateFlow("")
     val session = FilmingSession()
+    private var takeSession = session
     private var active: FilmingInput? = null
     private var job: Job? = null
     private var finished = false
 
-    fun automaticSession(id: String): FilmingSession? = session.takeIf {
+    fun automaticSession(id: String): FilmingSession? = takeSession.takeIf {
         active?.let { it.context.sessionId == id && it.previewIntensity == null } == true
     }
 
-    fun open(activity: Context, link: Intent, input: FilmingInput) {
+    fun open(activity: Context, link: Intent, input: FilmingInput, history: FilmingHistory? = null) {
         if (active != null) return
         active = input
+        // Each preset replays its own starting history, including on a retake.
+        takeSession = history?.let(::FilmingSession) ?: session
         finished = false
         status.value = "${input.target.label} · Jev 요청 중"
         try {
@@ -143,6 +152,7 @@ internal object JevFilming {
         if (active == null) return
         if (job?.isActive == true && !finished) status.value = "대상 앱에서 돌아와 시연을 종료했어요."
         active = null
+        takeSession = session
         job?.cancel()
         job = null
         context.stopService(Intent(context, CoachingMonitorService::class.java))
@@ -184,6 +194,10 @@ internal object JevFilming {
                     // The observer publishes the package before inspecting its keyboard and focus.
                     val entered = SystemClock.elapsedRealtime()
                     while (onTarget() && WritingGuard.checkedAt < entered) delay(80)
+                    // Android can publish the new package before its application window is available.
+                    if (input.holdReason() == null) withTimeoutOrNull(2_000) {
+                        while (onTarget() && WritingGuard.blockReason()?.contains("확인 불가") == true) delay(100)
+                    }
                     onTarget()
                 } ?: false
                 if (!arrived || repository.store.settings.value.revision != settings.revision) {
@@ -192,11 +206,11 @@ internal object JevFilming {
                 }
                 val hold = input.holdReason()
                 if (hold != null) { report("$scores · 개입 없음 ($hold)"); return@launch }
-                val intensity = session.intensity(input, answer.probability)
+                val intensity = takeSession.intensity(input, answer.probability)
                 if (intensity == null) { report("$scores · 개입 없음 (확률이 기준 미만)"); return@launch }
                 val blocked = service.showFilmingOffer(input, intensity)
                 if (blocked != null) { report("$scores · 개입 보류 ($blocked)"); return@launch }
-                if (input.previewIntensity == null) session.shown(intensity)
+                if (input.previewIntensity == null) takeSession.shown(intensity)
                 val label = when (intensity) {
                     CharacterIntensity.GENTLE -> "약한 사전 안내"
                     CharacterIntensity.NORMAL -> "일반 휴식 제안"
